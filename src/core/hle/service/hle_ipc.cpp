@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <sstream>
 
 #include <boost/range/algorithm_ext/erase.hpp>
@@ -13,6 +14,7 @@
 #include "common/assert.h"
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "common/div_ceil.h"
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
 #include "core/guest_memory.h"
@@ -280,6 +282,22 @@ Result HLERequestContext::PopulateFromIncomingCommandBuffer(u32_le* src_cmdbuf) 
     return ResultSuccess;
 }
 
+void WriteDomainObjectIds(std::span<u32> cmd_buf, u32 byte_offset, std::span<const u32> object_ids,
+                          u32& write_size) {
+    auto* const raw_bytes = reinterpret_cast<u8*>(cmd_buf.data());
+    const std::size_t max_bytes = cmd_buf.size() * sizeof(u32);
+    for (const u32 id : object_ids) {
+        const u32_le id_le{id};
+        ASSERT(byte_offset + sizeof(u32_le) <= max_bytes);
+        std::memcpy(raw_bytes + byte_offset, &id_le, sizeof(u32_le));
+        byte_offset += sizeof(u32_le);
+    }
+    const u32 end_words = Common::DivCeil(byte_offset, static_cast<u32>(sizeof(u32)));
+    if (end_words > write_size) {
+        write_size = end_words;
+    }
+}
+
 Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     auto current_offset = handles_offset;
     auto& owner_process = *thread->GetOwnerProcess();
@@ -307,13 +325,27 @@ Result HLERequestContext::WriteToOutgoingCommandBuffer() {
     // TODO(Subv): This completely ignores C buffers.
 
     if (GetManager()->IsDomain()) {
-        current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
-        for (auto& object : outgoing_domain_objects) {
-            if (object) {
-                GetManager()->AppendDomainHandler(std::move(object));
-                cmd_buf[current_offset++] = static_cast<u32_le>(GetManager()->DomainHandlerCount());
-            } else {
-                cmd_buf[current_offset++] = 0;
+        if (domain_byte_offset.has_value()) {
+            boost::container::static_vector<u32, IPC::MAX_OUTGOING_DOMAIN_OBJECTS> ids;
+            for (auto& object : outgoing_domain_objects) {
+                if (object) {
+                    GetManager()->AppendDomainHandler(std::move(object));
+                    ids.push_back(static_cast<u32>(GetManager()->DomainHandlerCount()));
+                } else {
+                    ids.push_back(0);
+                }
+            }
+            WriteDomainObjectIds(cmd_buf, *domain_byte_offset, ids, write_size);
+        } else {
+            current_offset = domain_offset - static_cast<u32>(outgoing_domain_objects.size());
+            for (auto& object : outgoing_domain_objects) {
+                if (object) {
+                    GetManager()->AppendDomainHandler(std::move(object));
+                    cmd_buf[current_offset++] =
+                        static_cast<u32_le>(GetManager()->DomainHandlerCount());
+                } else {
+                    cmd_buf[current_offset++] = 0;
+                }
             }
         }
     }

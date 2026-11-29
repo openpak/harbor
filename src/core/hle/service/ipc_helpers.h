@@ -101,6 +101,16 @@ struct ResponseBuilder {
         ctx.data_payload_offset = index;
         ctx.write_size += index;
         ctx.domain_offset = u32(index + raw_data_size / sizeof(u32));
+        ctx.domain_byte_offset.reset();
+    }
+
+    /// Places outgoing domain object IDs immediately after `raw_data_bytes` bytes of payload
+    /// following the 8-byte Result, matching Horizon's nn::sf::cmif unaligned packing
+    /// (e.g. out_raw = 0x11 places the first object ID at DomainOutHeader + 0x21).
+    inline void SetDomainObjectOffsetAfterRawBytes(Service::HLERequestContext& ctx,
+                                                   u32 raw_data_bytes) const {
+        ctx.SetDomainObjectByteOffset(
+            (data_payload_index + 2) * static_cast<u32>(sizeof(u32)) + raw_data_bytes);
     }
 
     inline void Skip(u32 size_in_words, bool set_to_null) {

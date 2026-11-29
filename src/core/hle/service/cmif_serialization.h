@@ -474,6 +474,10 @@ void CmifReplyWrapImpl(HLERequestContext& ctx, T& t, Result (T::*f)(A...)) {
     // Write result.
     const RequestLayout layout = GetReplyOutLayout<MethodArguments>(is_domain);
     IPC::ResponseBuilder rb{ctx, 2 + Common::DivCeil(layout.cmif_raw_data_size, sizeof(u32)), layout.copy_handle_count, layout.move_handle_count + layout.domain_interface_count};
+    if (is_domain && layout.domain_interface_count > 0 &&
+        (layout.cmif_raw_data_size % sizeof(u32)) != 0) {
+        rb.SetDomainObjectOffsetAfterRawBytes(ctx, layout.cmif_raw_data_size);
+    }
     rb.Push(res);
 
     // Write out arguments.

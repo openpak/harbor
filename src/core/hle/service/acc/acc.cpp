@@ -466,17 +466,26 @@ private:
     // neither qlaunch nor systemWeb reads it back. Filled as the module's reader would fill it
     // from a users/me holding what the OpenPak login reply carries.
     void RefreshUserResourceAsync(HLERequestContext& ctx) {
-        PushUserResourceRefresh(ctx, 0);
+        PushUserResourceRefresh(ctx, 0, false);
     }
 
     void RefreshUserResourceIfElapsedAsync(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
-        PushUserResourceRefresh(ctx, rp.Pop<u32>());
+        PushUserResourceRefresh(ctx, rp.Pop<u32>(), true);
     }
 
-    void PushUserResourceRefresh(HLERequestContext& ctx, u32 minimum_seconds) {
-        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+    // 131: () -> IAsyncContext (out_raw = 0x10, out_objects = 1).
+    // 132: (u32 seconds) -> (bool started, IAsyncContext) (out_raw = 0x11, out_objects = 1).
+    // On domain sessions nn::sf::cmif places the 1-byte bool at SFCO + 0x10 and packs the
+    // 4-byte out object ID immediately after it at SFCO + 0x11 (unaligned).
+    void PushUserResourceRefresh(HLERequestContext& ctx, u32 minimum_seconds,
+                                 bool include_started_flag) {
+        IPC::ResponseBuilder rb{ctx, include_started_flag ? 3u : 2u, 0, 1};
         rb.Push(ResultSuccess);
+        if (include_started_flag) {
+            rb.Push<bool>(true);
+            rb.SetDomainObjectOffsetAfterRawBytes(ctx, sizeof(bool));
+        }
         rb.PushIpcInterface<OpenPakAsyncContext>(
             ctx, system, worker,
             [uid = OpenPakAccount::UidString(account_id), minimum_seconds](
@@ -526,22 +535,22 @@ private:
         rb.Push(account->id);
     }
 
-    // 141: () -> IAsyncContext; 142 is the same with a u32 seconds threshold in. 23.0.1
-    // 0x0859F2B0 checks first, synchronously, that the user can use the network service
-    // (0x085F9EE0: a BAAS registration, then a linked Nintendo Account, else 2124-0220), and only
-    // then starts the refresh. PlayerSelect's license check (Save Data Cloud for an unlinked user)
-    // reads 0200/0220 as "link first". OpenPak has no paid tier: the refresh of the cache 143
-    // reads (Subscribed, no expiry) completes at once for a linked user.
+    // 141: () -> IAsyncContext (out_raw = 0x10, out_objects = 1).
+    // 142: (u32 seconds) -> (bool started, IAsyncContext) (out_raw = 0x11, out_objects = 1).
+    // Both check first, synchronously, that the user can use the network service (a BAAS
+    // registration, then a linked Nintendo Account, else 2124-0220), and only then start the
+    // refresh. PlayerSelect's license check (Save Data Cloud for an unlinked user) reads
+    // 0200/0220 as "link first". OpenPak has no paid tier: the refresh of the cache 143 reads
+    // (Subscribed, no expiry) completes at once for a linked user.
     void RefreshNetworkServiceLicenseCacheAsync(HLERequestContext& ctx) {
-        PushLicenseRefresh(ctx);
+        PushLicenseRefresh(ctx, false);
     }
 
     void RefreshNetworkServiceLicenseCacheAsyncIfSecondsElapsed(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const u32 seconds = rp.Pop<u32>();
-        LOG_WARNING(Service_ACC,
-                    "unknown contract: acc IAdministrator 142 ({} s), answered as 141", seconds);
-        PushLicenseRefresh(ctx);
+        LOG_DEBUG(Service_ACC, "called, seconds={}", seconds);
+        PushLicenseRefresh(ctx, true);
     }
 
     /// The module's network-service precondition (23.0.1 0x085F9EE0): a BAAS registration
@@ -560,15 +569,19 @@ private:
                            : ResultSuccess;
     }
 
-    void PushLicenseRefresh(HLERequestContext& ctx) {
+    void PushLicenseRefresh(HLERequestContext& ctx, bool include_started_flag) {
         const Result available = NetworkServiceAvailability();
         LOG_DEBUG(Service_ACC, "called, result={:#x}", available.raw);
         if (available.IsError()) {
             PushResult(ctx, available);
             return;
         }
-        IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+        IPC::ResponseBuilder rb{ctx, include_started_flag ? 3u : 2u, 0, 1};
         rb.Push(ResultSuccess);
+        if (include_started_flag) {
+            rb.Push<bool>(true);
+            rb.SetDomainObjectOffsetAfterRawBytes(ctx, sizeof(bool));
+        }
         rb.PushIpcInterface<OpenPakAsyncContext>(ctx, system, worker,
                                                  OpenPakAsyncContext::Done(ResultSuccess));
     }
