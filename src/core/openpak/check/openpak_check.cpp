@@ -35,6 +35,7 @@
 #include "common/redact.h"
 #include "core/hle/service/filesystem/fsp/save_transfer/transfer_archive.h"
 #include "core/hle/service/filesystem/fsp/save_transfer/transfer_crypto.h"
+#include "core/hle/service/sockets/bsd.h"
 #include "core/openpak/bcat_key_patch.h"
 #include "core/openpak/boot_connection.h"
 #include "core/openpak/network_profile.h"
@@ -45,6 +46,12 @@
 #include "core/openpak/session.h"
 
 namespace np = OpenPak::NetworkProfile;
+
+namespace Service::Sockets {
+DatagramStats GetDatagramStats() {
+    return {};
+}
+} // namespace Service::Sockets
 
 namespace {
 
@@ -622,6 +629,26 @@ void SaveArchiveChecks() {
           "initial data carries uncompressed save-image length for native chunk ranges");
     Check(reader.Content().aad == st::MakeAad(0x0100A5A020D5E000, 42),
           "the AAD travels in the initial data");
+    // Firmware olsc opens every chunk (including meta chunk 0) for its progress total before
+    // SetExportInitialDataAad; SetAad must invalidate the cached meta ciphertext so the uploaded
+    // meta and InitialDataMac stay in sync (prds#178).
+    {
+        st::ArchiveWriter late_aad{source, stream_key, mac_key};
+        Check(late_aad.SetDivisionCount(3), "late-AAD writer division count");
+        const auto sized_meta = late_aad.Chunk(0);
+        Check(sized_meta && sized_meta->size() == st::MetaChunkSize,
+              "sizing pass reads meta before SetAad");
+        const auto aad = st::MakeAad(0x0100A5A020D5E000, 578);
+        late_aad.SetAad(aad);
+        const auto uploaded_meta = late_aad.Chunk(0);
+        const auto uploaded_mac = late_aad.InitialDataMac();
+        st::ArchiveReader late_reader;
+        Check(uploaded_meta && *uploaded_meta != *sized_meta &&
+                  late_reader.Open(*uploaded_meta, stream_key, mac_key, uploaded_mac) ==
+                      st::ArchiveReader::Error::None &&
+                  late_reader.Content().aad == aad,
+              "SetAad after a meta read re-encrypts meta to match InitialDataMac");
+    }
     // Fixed public fixture: two allocated blocks (one all zero) and six free blocks.
     st::ArchiveSource native;
     native.extra_data[0x20] = 1;

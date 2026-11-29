@@ -262,7 +262,21 @@ std::optional<std::vector<u8>> ArchiveWriter::Chunk(u16 id) {
 }
 
 void ArchiveWriter::SetAad(const std::array<u8, 0x20>& aad) {
+    if (content.aad == aad) {
+        return;
+    }
     content.aad = aad;
+    // Real firmware olsc opens chunk 0 during its progress-size pass before calling
+    // SetExportInitialDataAad; drop any cached meta ciphertext so the uploaded meta
+    // matches InitialDataMac().
+    if (!chunks.empty()) {
+        chunks.back().reset();
+    }
+    if (handed_mac) {
+        LOG_WARNING(Service_FS,
+                    "save transfer: SetAad changed the initial data after its MAC was handed out; "
+                    "the uploaded MAC will not verify");
+    }
 }
 
 const std::array<u8, 0x20>& ArchiveWriter::Aad() const {

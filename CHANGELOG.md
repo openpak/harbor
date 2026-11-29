@@ -3,6 +3,10 @@
 Only OpenPak's changes are listed; everything else is upstream Eden. `git log` stays the
 source of truth. Tags are `vX.Y.Z`; rc tags never build.
 
+## v0.3.8 — 2026-11-29
+
+- fsp save transfer: `ArchiveWriter::SetAad` now invalidates any cached meta chunk ciphertext so real firmware `olsc` (which reads chunk 0 during its progress-size pass before calling `SetExportInitialDataAad`) uploads meta bytes whose CMAC matches `GetInitialDataMac` (`openpak/prds#178`); added regression check and `GetDatagramStats` stub in `harbor-openpak-check`
+
 ## v0.3.7 — 2026-11-05
 
 - Test harness: `OPENPAK_DUMP_STRINGS` (with `threads`) scans a guest program's memory for text, UTF-16 or ASCII, to read
