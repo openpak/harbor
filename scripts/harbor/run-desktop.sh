@@ -24,8 +24,9 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WT_NAME="$(basename "$SRC")"
 if [ "$WT_NAME" = src ]; then BUILD_ROOT="$SCR/build"; else BUILD_ROOT="$SCR/build/$WT_NAME"; fi
 HARBOR_BIN="${HARBOR_BIN:-$BUILD_ROOT/desktop/bin/harbor}"
-FIRMWARE_ZIP=$HOME/Downloads/Firmware.23.0.1.zip
-FIRMWARE_DIR="$SCR/run/_fw-23.0.1"
+FIRMWARE_VER="${FIRMWARE_VER:-23.0.1}"
+FIRMWARE_ZIP="${FIRMWARE_ZIP:-$HOME/Downloads/Firmware.${FIRMWARE_VER}.zip}"
+FIRMWARE_DIR="${FIRMWARE_DIR:-$SCR/run/_fw-${FIRMWARE_VER}}"
 
 export TMPDIR="$SCR/tmp"
 mkdir -p "$TMPDIR"

@@ -1469,20 +1469,27 @@ void BcatKeyPatchChecks(const std::filesystem::path& dir) {
     const fs::path load = dir / "bcat-load";
     const fs::path other = load / "0100000000000000" / "some_mod" / "exefs" / "x.ips";
     OpenPak::Platform::WriteFile(other, "OTHER");
-    Check(OpenPak::BcatKeyPatch::Install(load), "the bcat key patch installs into a fresh load dir");
-    const fs::path ips = load / "010000000000000C" / "openpak_bcat_key" / "exefs" /
-                         "84EF6747BB15A01707B883B29A2A1CE5FC1734C2000000000000000000000000.ips";
-    const std::string first = OpenPak::Platform::ReadFile(ips);
-    Check(first.size() == 270 && first.compare(0, 5, "PATCH") == 0 &&
-              first.compare(first.size() - 3, 3, "EOF") == 0,
-          "the installed patch is the 270-byte IPS");
-    const auto stamp = fs::last_write_time(ips);
-    Check(OpenPak::BcatKeyPatch::Install(load) && fs::last_write_time(ips) == stamp &&
-              OpenPak::Platform::ReadFile(ips) == first,
-          "a second install leaves the patch alone");
-    OpenPak::Platform::WriteFile(ips, "stale");
-    Check(OpenPak::BcatKeyPatch::Install(load) && OpenPak::Platform::ReadFile(ips) == first,
-          "a different file is replaced");
+    Check(OpenPak::BcatKeyPatch::Install(load), "the bcat key patches install into a fresh load dir");
+    const fs::path exefs = load / "010000000000000C" / "openpak_bcat_key" / "exefs";
+    const fs::path ips_files[] = {
+        exefs / "6D9772A733E2370B3F401EFEB7CA8F664309BD66000000000000000000000000.ips",
+        exefs / "84EF6747BB15A01707B883B29A2A1CE5FC1734C2000000000000000000000000.ips",
+    };
+    for (const auto& ips : ips_files) {
+        const std::string first = OpenPak::Platform::ReadFile(ips);
+        Check(first.size() == 270 && first.compare(0, 5, "PATCH") == 0 &&
+                  first.compare(first.size() - 3, 3, "EOF") == 0,
+              "the installed patch is the 270-byte IPS");
+        const auto stamp = fs::last_write_time(ips);
+        Check(OpenPak::BcatKeyPatch::Install(load) && fs::last_write_time(ips) == stamp &&
+                  OpenPak::Platform::ReadFile(ips) == first,
+              "a second install leaves the patch alone");
+        OpenPak::Platform::WriteFile(ips, "stale");
+        Check(OpenPak::BcatKeyPatch::Install(load) && OpenPak::Platform::ReadFile(ips) == first,
+              "a different file is replaced");
+    }
+    Check(OpenPak::Platform::ReadFile(ips_files[0]) != OpenPak::Platform::ReadFile(ips_files[1]),
+          "22.5.0 and 23.0.x IPS patches carry distinct offsets");
     Check(OpenPak::Platform::ReadFile(other) == "OTHER", "another mod is untouched");
 }
 
