@@ -61,6 +61,9 @@ private:
         Out<s32> out_entries, u8 flag, Common::UUID user_id,
         OutArray<ApplicationPlayStatistics, BufferAttr_HipcMapAlias> out_stats,
         InArray<u64, BufferAttr_HipcMapAlias> application_ids);
+    Result Unknown131(Out<s32> out_entries, u8 flag,
+                      OutArray<std::array<u8, 0x40>, BufferAttr_HipcMapAlias> out_stats,
+                      InArray<u64, BufferAttr_HipcMapAlias> application_ids);
 };
 
 } // namespace Service::NS

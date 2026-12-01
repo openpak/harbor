@@ -725,7 +725,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
         {3105, nullptr, "GetApplicationStartupMovie"}, //18.0.0+
         {3250, D<&IApplicationManagerInterface::Unknown3250>, "Unknown3250"}, //23.5.0+
         {3251, D<&IApplicationManagerInterface::Unknown3251>, "Unknown3251"}, //23.5.0+
-        {3252, nullptr, "Unknown3252"}, //23.5.0+
+        {3252, D<&IApplicationManagerInterface::Unknown3252>, "Unknown3252"}, //23.5.0+
         {3253, D<&IApplicationManagerInterface::Unknown3253>, "Unknown3253"}, //23.5.0+
         {3254, D<&IApplicationManagerInterface::Unknown3254>, "Unknown3254"}, //23.5.0+
         {3255, D<&IApplicationManagerInterface::Unknown3255>, "Unknown3255"}, //23.5.0+
@@ -1333,6 +1333,16 @@ Result IApplicationManagerInterface::Unknown3251(Out<s64> out_count,
                                                  OutBuffer<BufferAttr_HipcMapAlias> out_buffer) {
     LOG_WARNING(Service_NS, "(STUBBED) called");
     *out_count = 0;
+    R_SUCCEED();
+}
+
+Result IApplicationManagerInterface::Unknown3252(OutInterface<IAsyncResult> out_interface,
+                                                 OutCopyHandle<Kernel::KReadableEvent> out_event,
+                                                 u64 arg) {
+    LOG_WARNING(Service_NS, "(STUBBED) called, arg={:016X}", arg);
+    async_completed_event.Signal(system.Kernel());
+    *out_event = async_completed_event.GetHandle();
+    *out_interface = std::make_shared<IAsyncResult>(system, &async_completed_event);
     R_SUCCEED();
 }
 

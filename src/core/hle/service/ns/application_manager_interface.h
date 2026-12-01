@@ -96,6 +96,8 @@ public:
                                   InBuffer<BufferAttr_HipcMapAlias> logo_path_buffer);
     Result Unknown3250(OutCopyHandle<Kernel::KReadableEvent> out_event);
     Result Unknown3251(Out<s64> out_count, OutBuffer<BufferAttr_HipcMapAlias> out_buffer);
+    Result Unknown3252(OutInterface<IAsyncResult> out_interface,
+                       OutCopyHandle<Kernel::KReadableEvent> out_event, u64 arg);
     Result Unknown3253(Out<s64> out_count, OutBuffer<BufferAttr_HipcMapAlias> out_buffer,
                        u64 arg);
     Result Unknown3254(Out<s64> out_count, OutBuffer<BufferAttr_HipcMapAlias> out_buffer);

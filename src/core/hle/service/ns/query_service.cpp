@@ -46,6 +46,7 @@ IQueryService::IQueryService(Core::System& system_) : ServiceFramework{system_, 
         { 110, nullptr, "Cmd110" },
         { 118, nullptr, "Cmd118" },
         { 119, nullptr, "Cmd119" },
+        { 131, D<&IQueryService::Unknown131>, "Unknown131" }, // 23.5.0+
     };
     // clang-format on
 
@@ -105,6 +106,15 @@ Result IQueryService::QueryApplicationPlayStatisticsByUserAccountIdForSystem(
     InArray<u64, BufferAttr_HipcMapAlias> application_ids) {
     // well we don't do per-user tracking :>
     return QueryApplicationPlayStatisticsForSystem(out_entries, flag, out_stats, application_ids);
+}
+
+Result IQueryService::Unknown131(
+    Out<s32> out_entries, u8 flag,
+    OutArray<std::array<u8, 0x40>, BufferAttr_HipcMapAlias> out_stats,
+    InArray<u64, BufferAttr_HipcMapAlias> application_ids) {
+    LOG_WARNING(Service_NS, "(STUBBED) called, flag={}, count={}", flag, application_ids.size());
+    *out_entries = 0;
+    R_SUCCEED();
 }
 
 } // namespace Service::NS

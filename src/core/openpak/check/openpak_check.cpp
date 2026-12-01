@@ -1474,6 +1474,7 @@ void BcatKeyPatchChecks(const std::filesystem::path& dir) {
     const fs::path ips_files[] = {
         exefs / "6D9772A733E2370B3F401EFEB7CA8F664309BD66000000000000000000000000.ips",
         exefs / "84EF6747BB15A01707B883B29A2A1CE5FC1734C2000000000000000000000000.ips",
+        exefs / "4D80DF3395AEEF4E747EF9733A6AD246C8F384CE000000000000000000000000.ips",
     };
     for (const auto& ips : ips_files) {
         const std::string first = OpenPak::Platform::ReadFile(ips);
@@ -1488,8 +1489,12 @@ void BcatKeyPatchChecks(const std::filesystem::path& dir) {
         Check(OpenPak::BcatKeyPatch::Install(load) && OpenPak::Platform::ReadFile(ips) == first,
               "a different file is replaced");
     }
-    Check(OpenPak::Platform::ReadFile(ips_files[0]) != OpenPak::Platform::ReadFile(ips_files[1]),
-          "22.5.0 and 23.0.x IPS patches carry distinct offsets");
+    Check(OpenPak::Platform::ReadFile(ips_files[0]) != OpenPak::Platform::ReadFile(ips_files[1]) &&
+              OpenPak::Platform::ReadFile(ips_files[1]) !=
+                  OpenPak::Platform::ReadFile(ips_files[2]) &&
+              OpenPak::Platform::ReadFile(ips_files[0]) !=
+                  OpenPak::Platform::ReadFile(ips_files[2]),
+          "22.5.0, 23.0.x, and 23.5.0 IPS patches carry distinct offsets");
     Check(OpenPak::Platform::ReadFile(other) == "OTHER", "another mod is untouched");
 }
 

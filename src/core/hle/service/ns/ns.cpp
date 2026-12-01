@@ -38,6 +38,10 @@ public:
             { 9, nullptr, "Cmd9" },
             { 20, nullptr, "Cmd20" },
             { 30, nullptr, "Cmd30" },
+            { 37, nullptr, "Cmd37" },
+            { 38, nullptr, "Cmd38" }, // 23.5.0+
+            { 39, nullptr, "Cmd39" }, // 23.5.0+
+            { 40, nullptr, "Cmd40" }, // 23.5.0+
             { 100, nullptr, "Cmd100" },
             { 101, nullptr, "Cmd101" },
         };
