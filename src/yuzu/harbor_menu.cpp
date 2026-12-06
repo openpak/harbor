@@ -10,6 +10,7 @@
 #include <QMetaObject>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QPalette>
 #include <QProcess>
 #include <QSettings>
 #include <QStyleHints>
@@ -189,7 +190,11 @@ InputCommon::InputSubsystem& HarborMenu::Input() {
 }
 
 bool HarborMenu::PlatformDarkTheme() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
 }
 
 void HarborMenu::SaveConfig() {

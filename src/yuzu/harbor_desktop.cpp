@@ -18,6 +18,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QPointer>
 #include <QTextDocument>
 #include <QTimer>
@@ -129,7 +130,11 @@ bool DarkTheme(Core::System* running) {
     if (const auto saved = HarborSetup::SavedConsoleDarkTheme()) {
         return *saved;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
 }
 
 namespace {
