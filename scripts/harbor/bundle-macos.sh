@@ -120,19 +120,46 @@ echo "Verified Mach-O dependencies for Harbor.app (0 external leaks, $DYLIB_COUN
 codesign --deep --force --sign - "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
-# 6. Create compressed UDZO DMG and verify its integrity
+# 6. Create compressed UDZO DMG and verify its integrity.
+# Use explicit-size UDRW -> ditto -> convert instead of `hdiutil create -srcfolder`,
+# which under-allocates the temporary volume on macOS 26 for large static app bundles
+# and fails with ENOSPC while copying into /Volumes/Harbor <tag>.
 ASSET="harbor-${TAG}-macos-arm64.dmg"
 SHA_FILE="harbor-${TAG}-macos-arm64.sha256"
 MANIFEST_FILE="harbor-${TAG}-macos-arm64.manifest.json"
 rm -f "$OUT_DIR/$ASSET"
 
+SRC_KB=$(du -sk "$DMG_SRC" | awk '{print $1}')
+DMG_SIZE_MB=$(( (SRC_KB / 1024) + 128 ))
+RW_DMG="$STAGE_ROOT/harbor-rw.dmg"
+MOUNT_POINT="$STAGE_ROOT/mnt"
+mkdir -p "$MOUNT_POINT"
+
 hdiutil create \
+  -size "${DMG_SIZE_MB}m" \
+  -fs HFS+ \
   -volname "Harbor ${TAG}" \
-  -srcfolder "$DMG_SRC" \
   -ov \
+  -format UDRW \
+  "$RW_DMG"
+hdiutil attach "$RW_DMG" -mountpoint "$MOUNT_POINT" -nobrowse -noautoopen -noverify
+trap 'hdiutil detach "$MOUNT_POINT" -force >/dev/null 2>&1 || true; rm -rf "$STAGE_ROOT"' EXIT
+ditto "$APP_DIR" "$MOUNT_POINT/Harbor.app"
+ln -s /Applications "$MOUNT_POINT/Applications"
+for doc in LICENSE.txt README.md; do
+  if [ -f "$DMG_SRC/$doc" ]; then
+    cp "$DMG_SRC/$doc" "$MOUNT_POINT/$doc"
+  fi
+done
+sync
+hdiutil detach "$MOUNT_POINT"
+hdiutil convert \
+  "$RW_DMG" \
   -format UDZO \
   -imagekey zlib-level=9 \
-  "$OUT_DIR/$ASSET"
+  -ov \
+  -o "$OUT_DIR/$ASSET"
+rm -f "$RW_DMG"
 hdiutil verify "$OUT_DIR/$ASSET"
 
 # 7. SHA-256 checksum and build manifest JSON matching Linux bundle schema

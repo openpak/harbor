@@ -3,6 +3,11 @@
 Only OpenPak's changes are listed; everything else is upstream Eden. `git log` stays the
 source of truth. Tags are `vX.Y.Z`; rc tags never build.
 
+## v0.4.3 — 2026-12-21
+
+- Fix macOS ARM64 DMG packaging (`scripts/harbor/bundle-macos.sh`) hitting `hdiutil: create failed - No space left on device` on macOS 26 by creating an explicit-size writable `UDRW` HFS+ image (+128 MiB headroom), copying with `ditto`, detaching, and converting to compressed `UDZO`.
+- Vendor the SHA-512-verified `nx_tzdb` `230326.tar.gz` archive (`externals/nx_tzdb/230326.tar.gz`, `externals/nx_tzdb/CMakeLists.txt`) so Android `mainline` and all other CI targets no longer fail when Cloudflare on `git.eden-emu.dev` rejects runner downloads (`openpak/prds#699`), shipping the complete 7-platform release with all `v0.4.2` fixes.
+
 ## v0.4.2 — 2026-12-21
 
 - Fix Android ARM64 NCE boot hang affecting Splatoon 2, Splatoon 3, and other 64-bit NVN titles introduced in `v0.4.1` (`openpak/prds#699`):

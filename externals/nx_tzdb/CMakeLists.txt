@@ -33,6 +33,22 @@ endif()
 
 if(NOT YUZU_TZDB_PATH STREQUAL "")
     set(NX_TZDB_BASE_DIR "${YUZU_TZDB_PATH}")
+elseif (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/230326.tar.gz")
+    set(NX_TZDB_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/230326.tar.gz")
+    set(NX_TZDB_EXPECTED_SHA512 "cce65a12bf90f4ead43b24a0b95dfad77ac3d9bfbaaf66c55e6701346e7a1e44ca5d2f23f47ee35ee02271eb1082bf1762af207aad9fb236f1c8476812d008ed")
+    file(SHA512 "${NX_TZDB_ARCHIVE}" NX_TZDB_ACTUAL_SHA512)
+    if (NOT NX_TZDB_ACTUAL_SHA512 STREQUAL NX_TZDB_EXPECTED_SHA512)
+        message(FATAL_ERROR "Bundled nx_tzdb archive SHA-512 mismatch: got ${NX_TZDB_ACTUAL_SHA512}")
+    endif()
+    set(NX_TZDB_EXTRACT_DIR "${CMAKE_CURRENT_BINARY_DIR}/tzdb-extract")
+    set(NX_TZDB_BASE_DIR "${NX_TZDB_EXTRACT_DIR}/nx-tzdb-230326")
+    if (NOT EXISTS "${NX_TZDB_BASE_DIR}/zoneinfo")
+        message(STATUS "Extracting bundled time zone data (230326)...")
+        file(MAKE_DIRECTORY "${NX_TZDB_EXTRACT_DIR}")
+        file(ARCHIVE_EXTRACT
+            INPUT "${NX_TZDB_ARCHIVE}"
+            DESTINATION "${NX_TZDB_EXTRACT_DIR}")
+    endif()
 elseif (MSVC AND NOT CXX_CLANG AND ENABLE_LTO)
     # TODO(crueter): boot up the windows vm
     set(NX_TZDB_VERSION "250725")
