@@ -434,6 +434,55 @@ static std::vector<u8> SerializeAddrInfo(const std::vector<Network::AddrInfo>& v
     return data;
 }
 
+static std::optional<LookupResult> EmptyHostAddrInfo(const std::string& host,
+                                                     const std::optional<std::string>& service,
+                                                     std::span<const u8> hints_buffer) {
+    if (!host.empty() || !service.has_value()) {
+        return std::nullopt;
+    }
+    // POSIX / nn::socket::GetAddrInfo(nullptr, service, &hints, &res):
+    // When node is NULL/empty and service is provided, answer locally without touching DNS:
+    // AI_PASSIVE (0x1) yields INADDR_ANY (0.0.0.0); otherwise loopback (127.0.0.1).
+    // Switch serialized addrinfo layout: [magic:be32=0xBEEFCAFE][ai_flags:be32][ai_family:be32]
+    // [ai_socktype:be32][ai_protocol:be32]...
+    constexpr u32 AI_PASSIVE_FLAG = 0x1;
+    bool passive = false;
+    Network::Type sock_type = Network::Type::Unspecified;
+    Network::Protocol protocol = Network::Protocol::IP;
+    if (hints_buffer.size() >= 20) {
+        const auto read_be32 = [&](std::size_t off) -> u32 {
+            return (static_cast<u32>(hints_buffer[off]) << 24) |
+                   (static_cast<u32>(hints_buffer[off + 1]) << 16) |
+                   (static_cast<u32>(hints_buffer[off + 2]) << 8) |
+                   static_cast<u32>(hints_buffer[off + 3]);
+        };
+        if (read_be32(0) == 0xBEEFCAFEu) {
+            passive = (read_be32(4) & AI_PASSIVE_FLAG) != 0;
+            const u32 st = read_be32(12);
+            const u32 pr = read_be32(16);
+            if (st == static_cast<u32>(Type::STREAM)) {
+                sock_type = Network::Type::STREAM;
+            } else if (st == static_cast<u32>(Type::DGRAM)) {
+                sock_type = Network::Type::DGRAM;
+            }
+            if (pr == static_cast<u32>(Protocol::TCP)) {
+                protocol = Network::Protocol::TCP;
+            } else if (pr == static_cast<u32>(Protocol::UDP)) {
+                protocol = Network::Protocol::UDP;
+            }
+        }
+    }
+    const char* addr = passive ? "0.0.0.0" : "127.0.0.1";
+    LOG_INFO(Service, "sfdnsres: empty host with service '{}' (passive={}) -> {} (local)",
+             *service, passive, addr);
+    auto res = RedirectAnswer(addr, service);
+    if (auto* vec = std::get_if<std::vector<Network::AddrInfo>>(&res); vec && !vec->empty()) {
+        vec->front().socket_type = sock_type;
+        vec->front().protocol = protocol;
+    }
+    return res;
+}
+
 static std::pair<u32, GetAddrInfoError> GetAddrInfoRequestImpl(HLERequestContext& ctx) {
     struct InputParameters {
         u8 use_nsd_resolve;
@@ -457,9 +506,17 @@ static std::pair<u32, GetAddrInfoError> GetAddrInfoRequestImpl(HLERequestContext
         }
     }
 
-    // Serialized hints are also passed in a buffer, but are ignored for now.
+    std::span<const u8> hints_buffer{};
+    if (ctx.CanReadBuffer(2)) {
+        hints_buffer = ctx.ReadBuffer(2);
+    }
 
-    auto res_v = ResolveName(host, service, (parameters.use_nsd_resolve & 1) != 0);
+    auto res_v = [&]() -> LookupResult {
+        if (auto local = EmptyHostAddrInfo(host, service, hints_buffer)) {
+            return std::move(*local);
+        }
+        return ResolveName(host, service, (parameters.use_nsd_resolve & 1) != 0);
+    }();
     if (auto* res = std::get_if<std::vector<Network::AddrInfo>>(&res_v)) {
         const std::vector<u8> data = SerializeAddrInfo(*res, host);
         const u32 data_size = u32(data.size());
@@ -745,12 +802,17 @@ void SFDNSRES::QueryAddrInfoRequestWithOptions(HLERequestContext& ctx) {
             service = std::nullopt;
         }
     }
-    // The hints (buffer 2) and the options (buffer 3; keys 0x7531 and 0x7533 seen) are not
-    // applied, as for 6 and 12.
+    std::span<const u8> hints_buffer{};
+    if (ctx.CanReadBuffer(2)) {
+        hints_buffer = ctx.ReadBuffer(2);
+    }
 
     const u64 process_id = CallerProcessId(ctx);
     const Dns::Decision decision = Dns::Decide(host);
-    std::optional<LookupResult> answer = DecideLookup(decision, service);
+    std::optional<LookupResult> answer = EmptyHostAddrInfo(host, service, hints_buffer);
+    if (!answer.has_value()) {
+        answer = DecideLookup(decision, service);
+    }
 
     u32 handle;
     {
