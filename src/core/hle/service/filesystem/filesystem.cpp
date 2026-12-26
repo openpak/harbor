@@ -207,6 +207,10 @@ Result VfsDirectoryServiceWrapper::RenameFile(const std::string& src_path_,
     }
 
     // Move by hand -- TODO(DarkLordZach): Optimize
+    if (src == nullptr) {
+        return FileSys::ResultPathNotFound;
+    }
+
     auto c_res = CreateFile(dest_path, src->GetSize());
     if (c_res != ResultSuccess)
         return c_res;
@@ -217,7 +221,13 @@ Result VfsDirectoryServiceWrapper::RenameFile(const std::string& src_path_,
     ASSERT_MSG(dest->WriteBytes(src->ReadAllBytes()) == src->GetSize(),
                "Could not write all of the bytes but everything else has succeeded.");
 
-    if (!src->GetContainingDirectory()->DeleteFile(Common::FS::GetFilename(src_path))) {
+    // Copying opened the source on the host, and Windows refuses to delete an open file. Let go of
+    // it first, or the move fails after the copy and leaves the file in both places.
+    const auto src_dir = src->GetContainingDirectory();
+    src.reset();
+    dest.reset();
+
+    if (!src_dir->DeleteFile(Common::FS::GetFilename(src_path))) {
         // TODO(DarkLordZach): Find a better error code for this
         return ResultUnknown;
     }

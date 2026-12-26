@@ -17,6 +17,7 @@ add_executable(tests
     common/undefined_fix.cpp
     common/unique_function.cpp
     core/core_timing.cpp
+    core/file_sys/rename_file.cpp
     core/hle_ipc_domain.cpp
     core/lan_streamer.cpp
     core/nce_patcher_reach.cpp
