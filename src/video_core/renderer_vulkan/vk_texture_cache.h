@@ -277,9 +277,18 @@ public:
         return discard_msaa_depth_stencil;
     }
 
-    /// Records that a render pass has begun, so its resolve attachments will hold valid contents
-    /// once it ends.
-    void MarkResolveShadowsUpToDate() const;
+    /// Images whose resolve attachments hold valid contents once a render pass ends.
+    [[nodiscard]] const std::array<VkImage, 9>& ResolveShadowImages() const noexcept {
+        return resolve_shadow_images;
+    }
+
+    [[nodiscard]] u32 NumResolveShadows() const noexcept {
+        return num_resolve_shadows;
+    }
+
+    [[nodiscard]] TextureCacheRuntime* Runtime() const noexcept {
+        return runtime_ptr;
+    }
 
 private:
     static constexpr size_t NUM_MEMOIZED_RENDER_PASS_VARIANTS = 8;

@@ -3117,15 +3117,6 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
     });
 }
 
-void Framebuffer::MarkResolveShadowsUpToDate() const {
-    if (runtime_ptr == nullptr) {
-        return;
-    }
-    for (u32 index = 0; index < num_resolve_shadows; ++index) {
-        runtime_ptr->MarkResolveShadowUpToDate(resolve_shadow_images[index]);
-    }
-}
-
 VkRenderPass Framebuffer::RenderPassVariant(u32 color_clear_mask, bool depth_stencil_clear,
                                             u32 color_discard_mask,
                                             bool depth_stencil_discard) const {
