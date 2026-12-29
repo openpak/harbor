@@ -100,7 +100,7 @@ public:
                                            bool should_pass_arguments, bool load_into_process,
                                            std::optional<FileSys::PatchManager> pm = {},
                                            std::vector<Core::NCE::Patcher>* patches = nullptr,
-                                           s32 patch_index = -1);
+                                           s32 patch_index = -1, bool intercept_nvn = true);
 
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 

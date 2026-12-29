@@ -70,7 +70,7 @@ FileType AppLoader_NSO::IdentifyType(const FileSys::VirtualFile& in_file) {
     return FileType::NSO;
 }
 
-std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::System& system, const FileSys::VfsFile& nso_file, VAddr load_base, bool should_pass_arguments, bool load_into_process, std::optional<FileSys::PatchManager> pm, std::vector<Core::NCE::Patcher>* patches, s32 patch_index) {
+std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::System& system, const FileSys::VfsFile& nso_file, VAddr load_base, bool should_pass_arguments, bool load_into_process, std::optional<FileSys::PatchManager> pm, std::vector<Core::NCE::Patcher>* patches, s32 patch_index, bool intercept_nvn) {
     if (nso_file.GetSize() < sizeof(NSOHeader))
         return std::nullopt;
     NSOHeader nso_header{};
@@ -204,8 +204,10 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     // before CPU backends inspect the image. Both layout pass (!load_into_process) and load pass
     // must reserve the exact same extra pages, so do not gate on process.Is64Bit() (which is only
     // initialized between pass 1 and pass 2); TryPatchNso validates 64-bit ELF DT_SYMENT itself.
-    system.GetNvnHle().TryPatchNso(&process, codeset, image_size, module_start, load_base,
-                                   load_into_process, name);
+    if (intercept_nvn) {
+        system.GetNvnHle().TryPatchNso(&process, codeset, image_size, module_start, load_base,
+                                       load_into_process, name);
+    }
 
 #ifdef HAS_NCE
     // If we are computing the process code layout and using nce backend, patch.
