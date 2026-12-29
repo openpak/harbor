@@ -153,8 +153,17 @@ public:
     void DeleteCallback(int key);
 
 private:
-    /// Creates and stores the touch params
-    void SetTouchParams();
+    struct DetachedDevices {
+        ConsoleMotionDevices motion_devices;
+        TouchDevices touch_devices;
+    };
+
+    /// Reload all input devices while `reload_mutex` is held; displaced devices are moved into
+    /// `old_devices` so callers destroy them after releasing `reload_mutex`.
+    void ReloadInputLocked(DetachedDevices& old_devices);
+
+    /// Creates and stores the touch params (caller holds `params_mutex`)
+    void SetTouchParamsLocked();
 
     /**
      * Updates the motion status of the console
@@ -188,6 +197,8 @@ private:
     ConsoleMotionDevices motion_devices;
     TouchDevices touch_devices;
 
+    mutable std::mutex reload_mutex;
+    mutable std::mutex params_mutex;
     mutable std::mutex mutex;
     std::atomic_bool host_owns_touch{false};
     mutable std::mutex callback_mutex;

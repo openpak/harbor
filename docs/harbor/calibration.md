@@ -86,9 +86,12 @@ alphanumerics with a check digit" test.
 - Keys are never replaced on their own (2026-10-09, after a phone start that ran before the
   password store was installed replaced a console's key pairs). `Calibration::Keys()`:
   - `StoreUnavailable`: the frontend has not decided the password store yet
-    (`OpenPak::SecretStoreDecided()`), or the store could not be read. Nothing is made or
-    replaced; the binary's identity is used, and the key is looked up again once the store is
-    decided (or after 30 s for a read error). A NAND with no binary waits too.
+    (`OpenPak::SecretStoreDecided()`), no persistent platform password store is available on this
+    session (for example SteamOS Game Mode without `org.freedesktop.secrets`, where
+    `OpenPak::LoadHostSecret` reports misses outside process memory as unreadable), or the store
+    could not be read. Nothing is made or replaced; the binary's identity is used, and the key is
+    looked up again once the store is decided (or after 30 s for a read error). A NAND with no
+    binary waits too.
   - `NotOnThisHost`: the store answered, and the key is absent or not this console's. The console
     runs but does not sign in to OpenPak (no self-signed stand-in either); the frontend says so at
     console start and points to Restore console or Make this a new console.

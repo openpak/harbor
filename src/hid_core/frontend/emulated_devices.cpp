@@ -15,7 +15,9 @@ namespace Core::HID {
 
 EmulatedDevices::EmulatedDevices() = default;
 
-EmulatedDevices::~EmulatedDevices() = default;
+EmulatedDevices::~EmulatedDevices() {
+    UnloadInput();
+}
 
 void EmulatedDevices::ReloadFromSettings() {
     ReloadInput();
@@ -23,6 +25,8 @@ void EmulatedDevices::ReloadFromSettings() {
 
 void EmulatedDevices::ReloadInput() {
     // If you load any device here add the equivalent to the UnloadInput() function
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
 
     // Native Mouse is mapped on port 1, pad 0
     const Common::ParamPackage mouse_params{"engine:mouse,port:1,pad:0"};
@@ -30,8 +34,10 @@ void EmulatedDevices::ReloadInput() {
     // Keyboard keys is mapped on port 1, pad 0 for normal keys, pad 1 for moddifier keys
     const Common::ParamPackage keyboard_params{"engine:keyboard,port:1"};
 
+    DetachedDevices new_devices;
+
     std::size_t key_index = 0;
-    for (auto& mouse_device : mouse_button_devices) {
+    for (auto& mouse_device : new_devices.mouse_button_devices) {
         Common::ParamPackage mouse_button_params = mouse_params;
         mouse_button_params.Set("button", static_cast<int>(key_index));
         mouse_device = Common::Input::CreateInputDevice(mouse_button_params);
@@ -44,11 +50,11 @@ void EmulatedDevices::ReloadInput() {
     mouse_position_params.Set("deadzone", 0.0f);
     mouse_position_params.Set("range", 1.0f);
     mouse_position_params.Set("threshold", 0.0f);
-    mouse_stick_device = Common::Input::CreateInputDevice(mouse_position_params);
+    new_devices.mouse_stick_device = Common::Input::CreateInputDevice(mouse_position_params);
 
     // First two axis are reserved for mouse position
     key_index = 2;
-    for (auto& mouse_device : mouse_wheel_devices) {
+    for (auto& mouse_device : new_devices.mouse_wheel_devices) {
         Common::ParamPackage mouse_wheel_params = mouse_params;
         mouse_wheel_params.Set("axis", static_cast<int>(key_index));
         mouse_device = Common::Input::CreateInputDevice(mouse_wheel_params);
@@ -56,7 +62,7 @@ void EmulatedDevices::ReloadInput() {
     }
 
     key_index = 0;
-    for (auto& keyboard_device : keyboard_devices) {
+    for (auto& keyboard_device : new_devices.keyboard_devices) {
         Common::ParamPackage keyboard_key_params = keyboard_params;
         keyboard_key_params.Set("button", static_cast<int>(key_index));
         keyboard_key_params.Set("pad", 0);
@@ -65,13 +71,24 @@ void EmulatedDevices::ReloadInput() {
     }
 
     key_index = 0;
-    for (auto& keyboard_device : keyboard_modifier_devices) {
+    for (auto& keyboard_device : new_devices.keyboard_modifier_devices) {
         Common::ParamPackage keyboard_moddifier_params = keyboard_params;
         keyboard_moddifier_params.Set("button", static_cast<int>(key_index));
         keyboard_moddifier_params.Set("pad", 1);
         keyboard_device = Common::Input::CreateInputDevice(keyboard_moddifier_params);
         key_index++;
     }
+
+    old_devices.mouse_button_devices.swap(mouse_button_devices);
+    mouse_button_devices.swap(new_devices.mouse_button_devices);
+    old_devices.mouse_wheel_devices.swap(mouse_wheel_devices);
+    mouse_wheel_devices.swap(new_devices.mouse_wheel_devices);
+    old_devices.mouse_stick_device.swap(mouse_stick_device);
+    mouse_stick_device.swap(new_devices.mouse_stick_device);
+    old_devices.keyboard_devices.swap(keyboard_devices);
+    keyboard_devices.swap(new_devices.keyboard_devices);
+    old_devices.keyboard_modifier_devices.swap(keyboard_modifier_devices);
+    keyboard_modifier_devices.swap(new_devices.keyboard_modifier_devices);
 
     for (std::size_t index = 0; index < mouse_button_devices.size(); ++index) {
         if (!mouse_button_devices[index]) {
@@ -132,19 +149,13 @@ void EmulatedDevices::ReloadInput() {
 }
 
 void EmulatedDevices::UnloadInput() {
-    for (auto& button : mouse_button_devices) {
-        button.reset();
-    }
-    for (auto& analog : mouse_wheel_devices) {
-        analog.reset();
-    }
-    mouse_stick_device.reset();
-    for (auto& button : keyboard_devices) {
-        button.reset();
-    }
-    for (auto& button : keyboard_modifier_devices) {
-        button.reset();
-    }
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+    old_devices.mouse_button_devices.swap(mouse_button_devices);
+    old_devices.mouse_wheel_devices.swap(mouse_wheel_devices);
+    old_devices.mouse_stick_device.swap(mouse_stick_device);
+    old_devices.keyboard_devices.swap(keyboard_devices);
+    old_devices.keyboard_modifier_devices.swap(keyboard_modifier_devices);
 }
 
 void EmulatedDevices::EnableConfiguration() {

@@ -475,14 +475,38 @@ public:
     void StatusUpdate();
 
 private:
-    /// creates input devices from params
-    void LoadDevices();
+    struct DetachedDevices {
+        ButtonDevices button_devices;
+        StickDevices stick_devices;
+        ControllerMotionDevices motion_devices;
+        TriggerDevices trigger_devices;
+        BatteryDevices battery_devices;
+        ColorDevices color_devices;
+        CameraDevices camera_devices;
+        RingAnalogDevices ring_analog_devices;
+        NfcDevices nfc_devices;
+        OutputDevices output_devices;
+        ButtonDevices tas_button_devices;
+        StickDevices tas_stick_devices;
+        ButtonDevices virtual_button_devices;
+        StickDevices virtual_stick_devices;
+        ControllerMotionDevices virtual_motion_devices;
+        std::unique_ptr<Common::Input::InputDevice> mouse_rstick_device;
+        std::unique_ptr<Common::Input::InputDevice> mouse_motion_device;
+    };
 
-    /// Set the params for TAS devices
-    void LoadTASParams();
+    /// Reload all input devices while `reload_mutex` is held; displaced devices are moved into
+    /// `old_devices` so callers destroy them after releasing `reload_mutex`.
+    void ReloadInputLocked(DetachedDevices& old_devices);
 
-    /// Set the params for virtual pad devices
-    void LoadVirtualGamepadParams();
+    /// Detach all live input/output devices while `reload_mutex` is held.
+    void DetachDevicesLocked(DetachedDevices& old_devices);
+
+    /// Set the params for TAS devices (caller holds `params_mutex`)
+    void LoadTASParamsLocked();
+
+    /// Set the params for virtual pad devices (caller holds `params_mutex`)
+    void LoadVirtualGamepadParamsLocked();
 
     /**
      * @param use_temporary_value If true tmp_npad_type will be used
@@ -636,8 +660,10 @@ private:
     // Automatic mouse-panning right-stick & gyro bridges (Player1 / Handheld)
     std::unique_ptr<Common::Input::InputDevice> mouse_rstick_device;
     std::unique_ptr<Common::Input::InputDevice> mouse_motion_device;
-    bool mouse_motion_active{false};
+    std::atomic<bool> mouse_motion_active{false};
 
+    mutable std::mutex reload_mutex;
+    mutable std::mutex params_mutex;
     mutable std::mutex callback_mutex;
     mutable std::mutex motion_device_mutex;
     mutable std::mutex output_device_mutex;

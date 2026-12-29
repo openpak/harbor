@@ -66,7 +66,17 @@ std::optional<std::string> LoadHostSecret(std::string_view key, bool* unreadable
     Secrets& s = Get();
     std::lock_guard lock{s.mutex};
     const auto it = s.memory.find(key);
-    return it != s.memory.end() ? std::optional{it->second} : std::nullopt;
+    if (it != s.memory.end()) {
+        return it->second;
+    }
+    // Without a persistent platform store (for example SteamOS Game Mode without
+    // org.freedesktop.secrets), a miss in process memory cannot distinguish "absent on this host"
+    // from "kept in the host keyring that is currently unavailable". Report unreadable so callers
+    // never misclassify existing console keys as NotOnThisHost or overwrite stored credentials.
+    if (unreadable) {
+        *unreadable = true;
+    }
+    return std::nullopt;
 }
 
 bool StoreHostSecret(std::string_view key, std::string_view secret) {

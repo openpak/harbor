@@ -152,6 +152,14 @@ public:
     void DeleteCallback(int key);
 
 private:
+    struct DetachedDevices {
+        KeyboardDevices keyboard_devices;
+        KeyboardModifierDevices keyboard_modifier_devices;
+        MouseButtonDevices mouse_button_devices;
+        MouseWheelDevices mouse_wheel_devices;
+        MouseStickDevice mouse_stick_device;
+    };
+
     /// Helps assigning a value to keyboard_state
     void UpdateKey(std::size_t key_index, bool status);
 
@@ -203,6 +211,7 @@ private:
     MouseWheelDevices mouse_wheel_devices;
     MouseStickDevice mouse_stick_device;
 
+    mutable std::mutex reload_mutex;
     mutable std::mutex mutex;
     mutable std::mutex callback_mutex;
     ::Common::unordered_map<int, InterfaceUpdateCallback> callback_list;

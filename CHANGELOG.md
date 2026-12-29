@@ -3,6 +3,16 @@
 Only OpenPak's changes are listed; everything else is upstream Eden. `git log` stays the
 source of truth. Tags are `vX.Y.Z`; rc tags never build.
 
+## Unreleased
+
+- Fix Steam Deck / Linux Desktop Mode startup crash (`SIGABRT` in `EmulatedController::LoadDevices()` on `CPUCore_3`) and input device lifecycle races (`openpak/prds#798`):
+  - Synchronize `EmulatedController`, `EmulatedConsole`, and `EmulatedDevices` parameter access (`params_mutex`) and device reloads/unloads (`reload_mutex`) with out-of-lock destruction of displaced devices and explicit `UnloadInput()` in destructors, preventing concurrent `Service::HID::ResourceManager::Initialize()` reloads from racing with GUI-thread `CheckControllers()`, `HarborMenu`, and `PumpEvents()`.
+  - Add explicit destructors (resetting `updater` and child button devices before member teardown) and internal state locking in `InputCommon::Stick` (`src/input_common/helpers/stick_from_buttons.cpp`) and `TouchFromButtonDevice` (`src/input_common/helpers/touch_from_buttons.cpp`).
+- Fix SteamOS Game Mode false "This console's keys" prompt and XDG path fallback (`openpak/prds#798`):
+  - Have `OpenPak::LoadHostSecret()` (`src/core/openpak/secret_store.cpp`) report `*unreadable = true` when no persistent platform password store is installed and a key is not in process memory, so `Harbor::Calibration::Load()` resolves an existing `prodinfo.bin` to `KeyState::StoreUnavailable` instead of falsely reporting `KeyState::NotOnThisHost` when `org.freedesktop.secrets` / KWallet is not running in SteamOS Game Mode.
+  - Reject empty or relative `XDG_*_HOME` (and empty `HOME`) values in `Common::FS::GetDataDirectory()` / `GetHomeDirectory()` (`src/common/fs/path_util.cpp`) per the XDG Base Directory Specification so they fall back cleanly to `$HOME/.local/share`, `$HOME/.cache`, and `$HOME/.config`.
+- Extend `harbor_setup_selftest` and `harbor-openpak-check` with concurrent multi-thread `EmulatedController`/`EmulatedConsole`/`EmulatedDevices` reload stress coverage, missing-store `Calibration::KeyState::StoreUnavailable` verification, and POSIX XDG fallback checks.
+
 ## v0.4.4 — 2026-12-27
 
 - Fix Windows TCP `connect()` failing immediately with `EAGAIN` (guest errno 11) instead of `EINPROGRESS` (`src/core/internal_network/network.cpp`, `src/core/hle/service/sockets/bsd.cpp`): map Winsock `WSAEWOULDBLOCK` to `Errno::INPROGRESS` on `Socket::Connect()` so blocking connects (including `npns`/Penne) park properly and non-blocking connects return POSIX/Switch `EINPROGRESS` and record `pending_peer`. Also add `IPPROTO_IP` (`Protocol::IP`) to the Windows and fallback protocol translation lists to stop `assert Unimplemented protocol=0` on `getaddrinfo()`.

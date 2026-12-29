@@ -1445,6 +1445,9 @@ void SecretChecks() {
     Check(OpenPak::LoadSecret("legacy") == "old", "a pre-namespace entry still loads");
     OpenPak::SetSecretNamespace({});
     OpenPak::SetSecretStore(nullptr);
+    unreadable = false;
+    Check(!OpenPak::LoadHostSecret("missing-no-store", &unreadable) && unreadable,
+          "a miss without an installed secret store reports unreadable");
 }
 
 // aauth refusal codes as the account module maps them to 2124 results (versions-research §3).

@@ -29,7 +29,9 @@ constexpr Common::UUID MOUSE_PANNING_UUID =
 
 EmulatedController::EmulatedController(NpadIdType npad_id_type_) : npad_id_type(npad_id_type_) {}
 
-EmulatedController::~EmulatedController() = default;
+EmulatedController::~EmulatedController() {
+    UnloadInput();
+}
 
 NpadStyleIndex EmulatedController::MapSettingsTypeToNPad(Settings::ControllerType type) {
     switch (type) {
@@ -90,23 +92,28 @@ Settings::ControllerType EmulatedController::MapNPadToSettingsType(NpadStyleInde
 }
 
 void EmulatedController::ReloadFromSettings() {
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+
     const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
     const auto& player = Settings::values.players.GetValue()[player_index];
 
-    for (std::size_t index = 0; index < player.buttons.size(); ++index) {
-        button_params[index] = Common::ParamPackage(player.buttons[index]);
-    }
-    for (std::size_t index = 0; index < player.analogs.size(); ++index) {
-        stick_params[index] = Common::ParamPackage(player.analogs[index]);
-    }
-    for (std::size_t index = 0; index < player.motions.size(); ++index) {
-        motion_params[index] = Common::ParamPackage(player.motions[index]);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        for (std::size_t index = 0; index < player.buttons.size(); ++index) {
+            button_params[index] = Common::ParamPackage(player.buttons[index]);
+        }
+        for (std::size_t index = 0; index < player.analogs.size(); ++index) {
+            stick_params[index] = Common::ParamPackage(player.analogs[index]);
+        }
+        for (std::size_t index = 0; index < player.motions.size(); ++index) {
+            motion_params[index] = Common::ParamPackage(player.motions[index]);
+        }
+        ring_params[0] = Common::ParamPackage(Settings::values.ringcon_analogs);
     }
 
     controller.color_values = {};
     ReloadColorsFromSettings();
-
-    ring_params[0] = Common::ParamPackage(Settings::values.ringcon_analogs);
 
     // Other or debug controller should always be a pro controller
     if (npad_id_type != NpadIdType::Other) {
@@ -127,7 +134,7 @@ void EmulatedController::ReloadFromSettings() {
         Connect();
     }
 
-    ReloadInput();
+    ReloadInputLocked(old_devices);
 }
 
 void EmulatedController::ReloadColorsFromSettings() {
@@ -154,217 +161,193 @@ void EmulatedController::ReloadColorsFromSettings() {
     };
 }
 
-void EmulatedController::LoadDevices() {
-    // TODO(german77): Use more buttons to detect the correct device
-    const auto& left_joycon = button_params[Settings::NativeButton::DRight];
-    const auto& right_joycon = button_params[Settings::NativeButton::A];
+void EmulatedController::ReloadInput() {
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+    ReloadInputLocked(old_devices);
+}
 
-    // Triggers for GC controllers
-    trigger_params[LeftIndex] = button_params[Settings::NativeButton::ZL];
-    trigger_params[RightIndex] = button_params[Settings::NativeButton::ZR];
+void EmulatedController::ReloadInputLocked(DetachedDevices& old_devices) {
+    // If you load any device here add the equivalent to DetachDevicesLocked()
+    ButtonParams button_params_copy;
+    StickParams stick_params_copy;
+    ControllerMotionParams motion_params_copy;
+    TriggerParams trigger_params_copy;
+    BatteryParams battery_params_copy;
+    ColorParams color_params_copy;
+    CameraParams camera_params_copy;
+    RingAnalogParams ring_params_copy;
+    NfcParams nfc_params_copy;
+    OutputParams output_params_copy;
+    ButtonParams tas_button_params_copy;
+    StickParams tas_stick_params_copy;
+    ButtonParams virtual_button_params_copy;
+    StickParams virtual_stick_params_copy;
+    ControllerMotionParams virtual_motion_params_copy;
 
-    color_params[LeftIndex] = left_joycon;
-    color_params[RightIndex] = right_joycon;
-    color_params[LeftIndex].Set("color", true);
-    color_params[RightIndex].Set("color", true);
+    {
+        std::scoped_lock params_lock{params_mutex};
 
-    battery_params[LeftIndex] = left_joycon;
-    battery_params[RightIndex] = right_joycon;
-    battery_params[LeftIndex].Set("battery", true);
-    battery_params[RightIndex].Set("battery", true);
+        // TODO(german77): Use more buttons to detect the correct device
+        const auto& left_joycon = button_params[Settings::NativeButton::DRight];
+        const auto& right_joycon = button_params[Settings::NativeButton::A];
 
-    camera_params[0] = right_joycon;
-    camera_params[0].Set("camera", true);
-    nfc_params[1] = right_joycon;
-    nfc_params[1].Set("nfc", true);
+        // Triggers for GC controllers
+        trigger_params[LeftIndex] = button_params[Settings::NativeButton::ZL];
+        trigger_params[RightIndex] = button_params[Settings::NativeButton::ZR];
 
-    // Only map virtual devices to the first controller
-    if (npad_id_type == NpadIdType::Player1 || npad_id_type == NpadIdType::Handheld) {
-        camera_params[1] = Common::ParamPackage{"engine:camera,camera:1"};
-        nfc_params[0] = Common::ParamPackage{"engine:virtual_amiibo,nfc:1"};
+        color_params[LeftIndex] = left_joycon;
+        color_params[RightIndex] = right_joycon;
+        color_params[LeftIndex].Set("color", true);
+        color_params[RightIndex].Set("color", true);
+
+        battery_params[LeftIndex] = left_joycon;
+        battery_params[RightIndex] = right_joycon;
+        battery_params[LeftIndex].Set("battery", true);
+        battery_params[RightIndex].Set("battery", true);
+
+        camera_params[0] = right_joycon;
+        camera_params[0].Set("camera", true);
+        nfc_params[1] = right_joycon;
+        nfc_params[1].Set("nfc", true);
+
+        // Only map virtual devices to the first controller
+        if (npad_id_type == NpadIdType::Player1 || npad_id_type == NpadIdType::Handheld) {
+            camera_params[1] = Common::ParamPackage{"engine:camera,camera:1"};
+            nfc_params[0] = Common::ParamPackage{"engine:virtual_amiibo,nfc:1"};
 #ifndef __ANDROID__
-        ring_params[1] = Common::ParamPackage{"engine:joycon,axis_x:100,axis_y:101"};
+            ring_params[1] = Common::ParamPackage{"engine:joycon,axis_x:100,axis_y:101"};
 #else
-        android_params = Common::ParamPackage{"engine:android,port:100"};
+            android_params = Common::ParamPackage{"engine:android,port:100"};
 #endif
+        }
+
+        output_params[LeftIndex] = left_joycon;
+        output_params[RightIndex] = right_joycon;
+        output_params[2] = camera_params[1];
+        output_params[3] = nfc_params[0];
+        output_params[4] = android_params;
+        output_params[LeftIndex].Set("output", true);
+        output_params[RightIndex].Set("output", true);
+        output_params[2].Set("output", true);
+        output_params[3].Set("output", true);
+        output_params[4].Set("output", true);
+
+        LoadTASParamsLocked();
+        LoadVirtualGamepadParamsLocked();
+
+        button_params_copy = button_params;
+        stick_params_copy = stick_params;
+        motion_params_copy = motion_params;
+        trigger_params_copy = trigger_params;
+        battery_params_copy = battery_params;
+        color_params_copy = color_params;
+        camera_params_copy = camera_params;
+        ring_params_copy = ring_params;
+        nfc_params_copy = nfc_params;
+        output_params_copy = output_params;
+        tas_button_params_copy = tas_button_params;
+        tas_stick_params_copy = tas_stick_params;
+        virtual_button_params_copy = virtual_button_params;
+        virtual_stick_params_copy = virtual_stick_params;
+        virtual_motion_params_copy = virtual_motion_params;
     }
 
-    output_params[LeftIndex] = left_joycon;
-    output_params[RightIndex] = right_joycon;
-    output_params[2] = camera_params[1];
-    output_params[3] = nfc_params[0];
-    output_params[4] = android_params;
-    output_params[LeftIndex].Set("output", true);
-    output_params[RightIndex].Set("output", true);
-    output_params[2].Set("output", true);
-    output_params[3].Set("output", true);
-    output_params[4].Set("output", true);
-
-    LoadTASParams();
-    LoadVirtualGamepadParams();
-
-    ControllerMotionDevices new_motion_devices;
-    OutputDevices new_output_devices;
-    std::ranges::transform(motion_params, new_motion_devices.begin(),
+    DetachedDevices new_devices;
+    std::ranges::transform(button_params_copy, new_devices.button_devices.begin(),
                            Common::Input::CreateInputDevice);
-    std::ranges::transform(output_params, new_output_devices.begin(),
+    std::ranges::transform(stick_params_copy, new_devices.stick_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(motion_params_copy, new_devices.motion_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(trigger_params_copy, new_devices.trigger_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(battery_params_copy, new_devices.battery_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(color_params_copy, new_devices.color_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(camera_params_copy, new_devices.camera_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(ring_params_copy, new_devices.ring_analog_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(nfc_params_copy, new_devices.nfc_devices.begin(),
+                           Common::Input::CreateInputDevice);
+    std::ranges::transform(output_params_copy, new_devices.output_devices.begin(),
                            Common::Input::CreateOutputDevice);
 
-    std::ranges::transform(button_params, button_devices.begin(), Common::Input::CreateInputDevice);
-    std::ranges::transform(stick_params, stick_devices.begin(), Common::Input::CreateInputDevice);
-    {
-        ControllerMotionDevices old_motion_devices;
-        {
-            std::scoped_lock lock{motion_device_mutex};
-            old_motion_devices.swap(motion_devices);
-            motion_devices.swap(new_motion_devices);
-        }
-    }
-    std::ranges::transform(trigger_params, trigger_devices.begin(),
-                           Common::Input::CreateInputDevice);
-    std::ranges::transform(battery_params, battery_devices.begin(),
-                           Common::Input::CreateInputDevice);
-    std::ranges::transform(color_params, color_devices.begin(), Common::Input::CreateInputDevice);
-    std::ranges::transform(camera_params, camera_devices.begin(), Common::Input::CreateInputDevice);
-    std::ranges::transform(ring_params, ring_analog_devices.begin(),
-                           Common::Input::CreateInputDevice);
-    std::ranges::transform(nfc_params, nfc_devices.begin(), Common::Input::CreateInputDevice);
-    {
-        OutputDevices old_output_devices;
-        {
-            std::scoped_lock lock{output_device_mutex};
-            old_output_devices.swap(output_devices);
-            output_devices.swap(new_output_devices);
-        }
-    }
-
     // Initialize TAS devices
-    std::ranges::transform(tas_button_params, tas_button_devices.begin(),
+    std::ranges::transform(tas_button_params_copy, new_devices.tas_button_devices.begin(),
                            Common::Input::CreateInputDevice);
-    std::ranges::transform(tas_stick_params, tas_stick_devices.begin(),
+    std::ranges::transform(tas_stick_params_copy, new_devices.tas_stick_devices.begin(),
                            Common::Input::CreateInputDevice);
 
     // Initialize virtual gamepad devices
-    std::ranges::transform(virtual_button_params, virtual_button_devices.begin(),
+    std::ranges::transform(virtual_button_params_copy, new_devices.virtual_button_devices.begin(),
                            Common::Input::CreateInputDevice);
-    std::ranges::transform(virtual_stick_params, virtual_stick_devices.begin(),
+    std::ranges::transform(virtual_stick_params_copy, new_devices.virtual_stick_devices.begin(),
                            Common::Input::CreateInputDevice);
-    std::ranges::transform(virtual_motion_params, virtual_motion_devices.begin(),
+    std::ranges::transform(virtual_motion_params_copy, new_devices.virtual_motion_devices.begin(),
                            Common::Input::CreateInputDevice);
-}
 
-void EmulatedController::LoadTASParams() {
-    const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
-    Common::ParamPackage common_params{};
-    common_params.Set("engine", "tas");
-    common_params.Set("port", static_cast<int>(player_index));
-    for (auto& param : tas_button_params) {
-        param = common_params;
-    }
-    for (auto& param : tas_stick_params) {
-        param = common_params;
-    }
+    // Bind automatic mouse-panning -> right thumbstick & gyro bridges on Player 1 and Handheld
+    // so enabling Mouse Panning drives both RStick and SixAxis gyro (Splatoon, Zelda, etc.)
+    // without unbinding keyboard/gamepad sticks or physical controller motion sensors.
+    if (npad_id_type == NpadIdType::Player1 || npad_id_type == NpadIdType::Handheld) {
+        Common::ParamPackage mouse_rstick_param{
+            "engine:mouse,port:0,axis_x:0,axis_y:1,deadzone:0.0,range:1.0,threshold:0.5"};
+        new_devices.mouse_rstick_device = Common::Input::CreateInputDevice(mouse_rstick_param);
 
-    // TODO(german77): Replace this with an input profile or something better
-    tas_button_params[Settings::NativeButton::A].Set("button", 0);
-    tas_button_params[Settings::NativeButton::B].Set("button", 1);
-    tas_button_params[Settings::NativeButton::X].Set("button", 2);
-    tas_button_params[Settings::NativeButton::Y].Set("button", 3);
-    tas_button_params[Settings::NativeButton::LStick].Set("button", 4);
-    tas_button_params[Settings::NativeButton::RStick].Set("button", 5);
-    tas_button_params[Settings::NativeButton::L].Set("button", 6);
-    tas_button_params[Settings::NativeButton::R].Set("button", 7);
-    tas_button_params[Settings::NativeButton::ZL].Set("button", 8);
-    tas_button_params[Settings::NativeButton::ZR].Set("button", 9);
-    tas_button_params[Settings::NativeButton::Plus].Set("button", 10);
-    tas_button_params[Settings::NativeButton::Minus].Set("button", 11);
-    tas_button_params[Settings::NativeButton::DLeft].Set("button", 12);
-    tas_button_params[Settings::NativeButton::DUp].Set("button", 13);
-    tas_button_params[Settings::NativeButton::DRight].Set("button", 14);
-    tas_button_params[Settings::NativeButton::DDown].Set("button", 15);
-    tas_button_params[Settings::NativeButton::SLLeft].Set("button", 16);
-    tas_button_params[Settings::NativeButton::SRLeft].Set("button", 17);
-    tas_button_params[Settings::NativeButton::Home].Set("button", 18);
-    tas_button_params[Settings::NativeButton::Screenshot].Set("button", 19);
-    tas_button_params[Settings::NativeButton::SLRight].Set("button", 20);
-    tas_button_params[Settings::NativeButton::SRRight].Set("button", 21);
-
-    tas_stick_params[Settings::NativeAnalog::LStick].Set("axis_x", 0);
-    tas_stick_params[Settings::NativeAnalog::LStick].Set("axis_y", 1);
-    tas_stick_params[Settings::NativeAnalog::RStick].Set("axis_x", 2);
-    tas_stick_params[Settings::NativeAnalog::RStick].Set("axis_y", 3);
-
-    // set to optimal stick to avoid sanitizing the stick and tweaking the coordinates
-    // making sure they play back in the game as originally written down in the script file
-    tas_stick_params[Settings::NativeAnalog::LStick].Set("deadzone", 0.0f);
-    tas_stick_params[Settings::NativeAnalog::LStick].Set("range", 1.0f);
-    tas_stick_params[Settings::NativeAnalog::RStick].Set("deadzone", 0.0f);
-    tas_stick_params[Settings::NativeAnalog::RStick].Set("range", 1.0f);
-}
-
-void EmulatedController::LoadVirtualGamepadParams() {
-    const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
-    Common::ParamPackage common_params{};
-    common_params.Set("engine", "virtual_gamepad");
-    common_params.Set("port", static_cast<int>(player_index));
-    for (auto& param : virtual_button_params) {
-        param = common_params;
-    }
-    for (auto& param : virtual_stick_params) {
-        param = common_params;
-    }
-    for (auto& param : virtual_stick_params) {
-        param = common_params;
-    }
-    for (auto& param : virtual_motion_params) {
-        param = common_params;
+        Common::ParamPackage mouse_motion_param{
+            "engine:mouse,port:0,pad:1,motion:0,threshold:0.0001"};
+        new_devices.mouse_motion_device = Common::Input::CreateInputDevice(mouse_motion_param);
     }
 
-    // TODO(german77): Replace this with an input profile or something better
-    virtual_button_params[Settings::NativeButton::A].Set("button", 0);
-    virtual_button_params[Settings::NativeButton::B].Set("button", 1);
-    virtual_button_params[Settings::NativeButton::X].Set("button", 2);
-    virtual_button_params[Settings::NativeButton::Y].Set("button", 3);
-    virtual_button_params[Settings::NativeButton::LStick].Set("button", 4);
-    virtual_button_params[Settings::NativeButton::RStick].Set("button", 5);
-    virtual_button_params[Settings::NativeButton::L].Set("button", 6);
-    virtual_button_params[Settings::NativeButton::R].Set("button", 7);
-    virtual_button_params[Settings::NativeButton::ZL].Set("button", 8);
-    virtual_button_params[Settings::NativeButton::ZR].Set("button", 9);
-    virtual_button_params[Settings::NativeButton::Plus].Set("button", 10);
-    virtual_button_params[Settings::NativeButton::Minus].Set("button", 11);
-    virtual_button_params[Settings::NativeButton::DLeft].Set("button", 12);
-    virtual_button_params[Settings::NativeButton::DUp].Set("button", 13);
-    virtual_button_params[Settings::NativeButton::DRight].Set("button", 14);
-    virtual_button_params[Settings::NativeButton::DDown].Set("button", 15);
-    virtual_button_params[Settings::NativeButton::SLLeft].Set("button", 16);
-    virtual_button_params[Settings::NativeButton::SRLeft].Set("button", 17);
-    virtual_button_params[Settings::NativeButton::Home].Set("button", 18);
-    virtual_button_params[Settings::NativeButton::Screenshot].Set("button", 19);
-    virtual_button_params[Settings::NativeButton::SLRight].Set("button", 20);
-    virtual_button_params[Settings::NativeButton::SRRight].Set("button", 21);
+    old_devices.button_devices.swap(button_devices);
+    button_devices.swap(new_devices.button_devices);
+    old_devices.stick_devices.swap(stick_devices);
+    stick_devices.swap(new_devices.stick_devices);
+    {
+        std::scoped_lock lock{motion_device_mutex};
+        old_devices.motion_devices.swap(motion_devices);
+        motion_devices.swap(new_devices.motion_devices);
+    }
+    old_devices.trigger_devices.swap(trigger_devices);
+    trigger_devices.swap(new_devices.trigger_devices);
+    old_devices.battery_devices.swap(battery_devices);
+    battery_devices.swap(new_devices.battery_devices);
+    old_devices.color_devices.swap(color_devices);
+    color_devices.swap(new_devices.color_devices);
+    old_devices.camera_devices.swap(camera_devices);
+    camera_devices.swap(new_devices.camera_devices);
+    old_devices.ring_analog_devices.swap(ring_analog_devices);
+    ring_analog_devices.swap(new_devices.ring_analog_devices);
+    old_devices.nfc_devices.swap(nfc_devices);
+    nfc_devices.swap(new_devices.nfc_devices);
+    {
+        std::scoped_lock lock{output_device_mutex};
+        old_devices.output_devices.swap(output_devices);
+        output_devices.swap(new_devices.output_devices);
+    }
+    old_devices.tas_button_devices.swap(tas_button_devices);
+    tas_button_devices.swap(new_devices.tas_button_devices);
+    old_devices.tas_stick_devices.swap(tas_stick_devices);
+    tas_stick_devices.swap(new_devices.tas_stick_devices);
+    old_devices.virtual_button_devices.swap(virtual_button_devices);
+    virtual_button_devices.swap(new_devices.virtual_button_devices);
+    old_devices.virtual_stick_devices.swap(virtual_stick_devices);
+    virtual_stick_devices.swap(new_devices.virtual_stick_devices);
+    old_devices.virtual_motion_devices.swap(virtual_motion_devices);
+    virtual_motion_devices.swap(new_devices.virtual_motion_devices);
+    old_devices.mouse_rstick_device.swap(mouse_rstick_device);
+    mouse_rstick_device.swap(new_devices.mouse_rstick_device);
+    old_devices.mouse_motion_device.swap(mouse_motion_device);
+    mouse_motion_device.swap(new_devices.mouse_motion_device);
 
-    virtual_stick_params[Settings::NativeAnalog::LStick].Set("axis_x", 0);
-    virtual_stick_params[Settings::NativeAnalog::LStick].Set("axis_y", 1);
-    virtual_stick_params[Settings::NativeAnalog::RStick].Set("axis_x", 2);
-    virtual_stick_params[Settings::NativeAnalog::RStick].Set("axis_y", 3);
-    virtual_stick_params[Settings::NativeAnalog::LStick].Set("deadzone", 0.0f);
-    virtual_stick_params[Settings::NativeAnalog::LStick].Set("range", 1.0f);
-    virtual_stick_params[Settings::NativeAnalog::RStick].Set("deadzone", 0.0f);
-    virtual_stick_params[Settings::NativeAnalog::RStick].Set("range", 1.0f);
-
-    virtual_motion_params[Settings::NativeMotion::MotionLeft].Set("motion", 0);
-    virtual_motion_params[Settings::NativeMotion::MotionRight].Set("motion", 0);
-}
-
-void EmulatedController::ReloadInput() {
-    // If you load any device here add the equivalent to the UnloadInput() function
-    LoadDevices();
     for (std::size_t index = 0; index < button_devices.size(); ++index) {
         if (!button_devices[index]) {
             continue;
         }
-        const auto uuid = Common::UUID{button_params[index].Get("guid", "")};
+        const auto uuid = Common::UUID{button_params_copy[index].Get("guid", "")};
         button_devices[index]->SetCallback({
             .on_change =
                 [this, index, uuid](const Common::Input::CallbackStatus& callback) {
@@ -378,7 +361,7 @@ void EmulatedController::ReloadInput() {
         if (!stick_devices[index]) {
             continue;
         }
-        const auto uuid = Common::UUID{stick_params[index].Get("guid", "")};
+        const auto uuid = Common::UUID{stick_params_copy[index].Get("guid", "")};
         stick_devices[index]->SetCallback({
             .on_change =
                 [this, index, uuid](const Common::Input::CallbackStatus& callback) {
@@ -392,7 +375,7 @@ void EmulatedController::ReloadInput() {
         if (!trigger_devices[index]) {
             continue;
         }
-        const auto uuid = Common::UUID{trigger_params[index].Get("guid", "")};
+        const auto uuid = Common::UUID{trigger_params_copy[index].Get("guid", "")};
         trigger_devices[index]->SetCallback({
             .on_change =
                 [this, index, uuid](const Common::Input::CallbackStatus& callback) {
@@ -550,115 +533,177 @@ void EmulatedController::ReloadInput() {
         });
     }
 
-    // Bind automatic mouse-panning -> right thumbstick & gyro bridges on Player 1 and Handheld
-    // so enabling Mouse Panning drives both RStick and SixAxis gyro (Splatoon, Zelda, etc.)
-    // without unbinding keyboard/gamepad sticks or physical controller motion sensors.
-    mouse_rstick_device.reset();
-    mouse_motion_device.reset();
-    if (npad_id_type == NpadIdType::Player1 || npad_id_type == NpadIdType::Handheld) {
-        Common::ParamPackage mouse_rstick_param{
-            "engine:mouse,port:0,axis_x:0,axis_y:1,deadzone:0.0,range:1.0,threshold:0.5"};
-        mouse_rstick_device = Common::Input::CreateInputDevice(mouse_rstick_param);
-        if (mouse_rstick_device) {
-            mouse_rstick_device->SetCallback({
-                .on_change =
-                    [this](const Common::Input::CallbackStatus& callback) {
-                        const bool panning = Settings::values.mouse_panning.GetValue() &&
-                                             !Settings::values.mouse_enabled.GetValue();
-                        if (!panning &&
-                            controller.stick_values[Settings::NativeAnalog::RStick].uuid !=
-                                MOUSE_PANNING_UUID) {
+    if (mouse_rstick_device) {
+        mouse_rstick_device->SetCallback({
+            .on_change =
+                [this](const Common::Input::CallbackStatus& callback) {
+                    const bool panning = Settings::values.mouse_panning.GetValue() &&
+                                         !Settings::values.mouse_enabled.GetValue();
+                    if (!panning &&
+                        controller.stick_values[Settings::NativeAnalog::RStick].uuid !=
+                            MOUSE_PANNING_UUID) {
+                        return;
+                    }
+                    SetStick(callback, Settings::NativeAnalog::RStick, MOUSE_PANNING_UUID);
+                },
+        });
+    }
+
+    if (mouse_motion_device) {
+        mouse_motion_device->SetCallback({
+            .on_change =
+                [this](const Common::Input::CallbackStatus& callback) {
+                    const bool panning = Settings::values.mouse_panning.GetValue() &&
+                                         !Settings::values.mouse_enabled.GetValue();
+                    if (!panning) {
+                        if (!mouse_motion_active.exchange(false)) {
                             return;
                         }
-                        SetStick(callback, Settings::NativeAnalog::RStick, MOUSE_PANNING_UUID);
-                    },
-            });
-        }
-
-        Common::ParamPackage mouse_motion_param{
-            "engine:mouse,port:0,pad:1,motion:0,threshold:0.0001"};
-        mouse_motion_device = Common::Input::CreateInputDevice(mouse_motion_param);
-        if (mouse_motion_device) {
-            mouse_motion_device->SetCallback({
-                .on_change =
-                    [this](const Common::Input::CallbackStatus& callback) {
-                        const bool panning = Settings::values.mouse_panning.GetValue() &&
-                                             !Settings::values.mouse_enabled.GetValue();
-                        if (!panning) {
-                            if (!mouse_motion_active) {
-                                return;
-                            }
-                            mouse_motion_active = false;
-                        } else {
-                            mouse_motion_active = true;
-                        }
-                        SetMotion(callback, 0);
-                        SetMotion(callback, 1);
-                    },
-            });
-        }
+                    } else {
+                        mouse_motion_active.store(true);
+                    }
+                    SetMotion(callback, 0);
+                    SetMotion(callback, 1);
+                },
+        });
     }
+
     turbo_button_state = 0;
     is_initialized = true;
 }
 
+void EmulatedController::LoadTASParamsLocked() {
+    const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
+    Common::ParamPackage common_params{};
+    common_params.Set("engine", "tas");
+    common_params.Set("port", static_cast<int>(player_index));
+    for (auto& param : tas_button_params) {
+        param = common_params;
+    }
+    for (auto& param : tas_stick_params) {
+        param = common_params;
+    }
+
+    // TODO(german77): Replace this with an input profile or something better
+    tas_button_params[Settings::NativeButton::A].Set("button", 0);
+    tas_button_params[Settings::NativeButton::B].Set("button", 1);
+    tas_button_params[Settings::NativeButton::X].Set("button", 2);
+    tas_button_params[Settings::NativeButton::Y].Set("button", 3);
+    tas_button_params[Settings::NativeButton::LStick].Set("button", 4);
+    tas_button_params[Settings::NativeButton::RStick].Set("button", 5);
+    tas_button_params[Settings::NativeButton::L].Set("button", 6);
+    tas_button_params[Settings::NativeButton::R].Set("button", 7);
+    tas_button_params[Settings::NativeButton::ZL].Set("button", 8);
+    tas_button_params[Settings::NativeButton::ZR].Set("button", 9);
+    tas_button_params[Settings::NativeButton::Plus].Set("button", 10);
+    tas_button_params[Settings::NativeButton::Minus].Set("button", 11);
+    tas_button_params[Settings::NativeButton::DLeft].Set("button", 12);
+    tas_button_params[Settings::NativeButton::DUp].Set("button", 13);
+    tas_button_params[Settings::NativeButton::DRight].Set("button", 14);
+    tas_button_params[Settings::NativeButton::DDown].Set("button", 15);
+    tas_button_params[Settings::NativeButton::SLLeft].Set("button", 16);
+    tas_button_params[Settings::NativeButton::SRLeft].Set("button", 17);
+    tas_button_params[Settings::NativeButton::Home].Set("button", 18);
+    tas_button_params[Settings::NativeButton::Screenshot].Set("button", 19);
+    tas_button_params[Settings::NativeButton::SLRight].Set("button", 20);
+    tas_button_params[Settings::NativeButton::SRRight].Set("button", 21);
+
+    tas_stick_params[Settings::NativeAnalog::LStick].Set("axis_x", 0);
+    tas_stick_params[Settings::NativeAnalog::LStick].Set("axis_y", 1);
+    tas_stick_params[Settings::NativeAnalog::RStick].Set("axis_x", 2);
+    tas_stick_params[Settings::NativeAnalog::RStick].Set("axis_y", 3);
+
+    // set to optimal stick to avoid sanitizing the stick and tweaking the coordinates
+    // making sure they play back in the game as originally written down in the script file
+    tas_stick_params[Settings::NativeAnalog::LStick].Set("deadzone", 0.0f);
+    tas_stick_params[Settings::NativeAnalog::LStick].Set("range", 1.0f);
+    tas_stick_params[Settings::NativeAnalog::RStick].Set("deadzone", 0.0f);
+    tas_stick_params[Settings::NativeAnalog::RStick].Set("range", 1.0f);
+}
+
+void EmulatedController::LoadVirtualGamepadParamsLocked() {
+    const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
+    Common::ParamPackage common_params{};
+    common_params.Set("engine", "virtual_gamepad");
+    common_params.Set("port", static_cast<int>(player_index));
+    for (auto& param : virtual_button_params) {
+        param = common_params;
+    }
+    for (auto& param : virtual_stick_params) {
+        param = common_params;
+    }
+    for (auto& param : virtual_motion_params) {
+        param = common_params;
+    }
+
+    // TODO(german77): Replace this with an input profile or something better
+    virtual_button_params[Settings::NativeButton::A].Set("button", 0);
+    virtual_button_params[Settings::NativeButton::B].Set("button", 1);
+    virtual_button_params[Settings::NativeButton::X].Set("button", 2);
+    virtual_button_params[Settings::NativeButton::Y].Set("button", 3);
+    virtual_button_params[Settings::NativeButton::LStick].Set("button", 4);
+    virtual_button_params[Settings::NativeButton::RStick].Set("button", 5);
+    virtual_button_params[Settings::NativeButton::L].Set("button", 6);
+    virtual_button_params[Settings::NativeButton::R].Set("button", 7);
+    virtual_button_params[Settings::NativeButton::ZL].Set("button", 8);
+    virtual_button_params[Settings::NativeButton::ZR].Set("button", 9);
+    virtual_button_params[Settings::NativeButton::Plus].Set("button", 10);
+    virtual_button_params[Settings::NativeButton::Minus].Set("button", 11);
+    virtual_button_params[Settings::NativeButton::DLeft].Set("button", 12);
+    virtual_button_params[Settings::NativeButton::DUp].Set("button", 13);
+    virtual_button_params[Settings::NativeButton::DRight].Set("button", 14);
+    virtual_button_params[Settings::NativeButton::DDown].Set("button", 15);
+    virtual_button_params[Settings::NativeButton::SLLeft].Set("button", 16);
+    virtual_button_params[Settings::NativeButton::SRLeft].Set("button", 17);
+    virtual_button_params[Settings::NativeButton::Home].Set("button", 18);
+    virtual_button_params[Settings::NativeButton::Screenshot].Set("button", 19);
+    virtual_button_params[Settings::NativeButton::SLRight].Set("button", 20);
+    virtual_button_params[Settings::NativeButton::SRRight].Set("button", 21);
+
+    virtual_stick_params[Settings::NativeAnalog::LStick].Set("axis_x", 0);
+    virtual_stick_params[Settings::NativeAnalog::LStick].Set("axis_y", 1);
+    virtual_stick_params[Settings::NativeAnalog::RStick].Set("axis_x", 2);
+    virtual_stick_params[Settings::NativeAnalog::RStick].Set("axis_y", 3);
+    virtual_stick_params[Settings::NativeAnalog::LStick].Set("deadzone", 0.0f);
+    virtual_stick_params[Settings::NativeAnalog::LStick].Set("range", 1.0f);
+    virtual_stick_params[Settings::NativeAnalog::RStick].Set("deadzone", 0.0f);
+    virtual_stick_params[Settings::NativeAnalog::RStick].Set("range", 1.0f);
+
+    virtual_motion_params[Settings::NativeMotion::MotionLeft].Set("motion", 0);
+    virtual_motion_params[Settings::NativeMotion::MotionRight].Set("motion", 0);
+}
+
+void EmulatedController::DetachDevicesLocked(DetachedDevices& old_devices) {
+    old_devices.button_devices.swap(button_devices);
+    old_devices.stick_devices.swap(stick_devices);
+    {
+        std::scoped_lock lock{motion_device_mutex};
+        old_devices.motion_devices.swap(motion_devices);
+    }
+    old_devices.trigger_devices.swap(trigger_devices);
+    old_devices.battery_devices.swap(battery_devices);
+    old_devices.color_devices.swap(color_devices);
+    {
+        std::scoped_lock lock{output_device_mutex};
+        old_devices.output_devices.swap(output_devices);
+    }
+    old_devices.tas_button_devices.swap(tas_button_devices);
+    old_devices.tas_stick_devices.swap(tas_stick_devices);
+    old_devices.virtual_button_devices.swap(virtual_button_devices);
+    old_devices.virtual_stick_devices.swap(virtual_stick_devices);
+    old_devices.virtual_motion_devices.swap(virtual_motion_devices);
+    old_devices.mouse_rstick_device.swap(mouse_rstick_device);
+    old_devices.mouse_motion_device.swap(mouse_motion_device);
+    old_devices.camera_devices.swap(camera_devices);
+    old_devices.ring_analog_devices.swap(ring_analog_devices);
+    old_devices.nfc_devices.swap(nfc_devices);
+}
+
 void EmulatedController::UnloadInput() {
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
     is_initialized = false;
-    for (auto& button : button_devices) {
-        button.reset();
-    }
-    for (auto& stick : stick_devices) {
-        stick.reset();
-    }
-    {
-        ControllerMotionDevices old_motion_devices;
-        {
-            std::scoped_lock lock{motion_device_mutex};
-            old_motion_devices.swap(motion_devices);
-        }
-    }
-    for (auto& trigger : trigger_devices) {
-        trigger.reset();
-    }
-    for (auto& battery : battery_devices) {
-        battery.reset();
-    }
-    for (auto& color : color_devices) {
-        color.reset();
-    }
-    {
-        OutputDevices old_output_devices;
-        {
-            std::scoped_lock lock{output_device_mutex};
-            old_output_devices.swap(output_devices);
-        }
-    }
-    for (auto& button : tas_button_devices) {
-        button.reset();
-    }
-    for (auto& stick : tas_stick_devices) {
-        stick.reset();
-    }
-    for (auto& button : virtual_button_devices) {
-        button.reset();
-    }
-    for (auto& stick : virtual_stick_devices) {
-        stick.reset();
-    }
-    for (auto& motion : virtual_motion_devices) {
-        motion.reset();
-    }
-    mouse_rstick_device.reset();
-    mouse_motion_device.reset();
-    for (auto& camera : camera_devices) {
-        camera.reset();
-    }
-    for (auto& ring : ring_analog_devices) {
-        ring.reset();
-    }
-    for (auto& nfc : nfc_devices) {
-        nfc.reset();
-    }
+    DetachDevicesLocked(old_devices);
 }
 
 void EmulatedController::EnableConfiguration() {
@@ -671,11 +716,14 @@ void EmulatedController::DisableConfiguration() {
     is_configuring = false;
 
     // Get Joycon colors before turning on the controller
-    for (const auto& color_device : color_devices) {
-        if (color_device == nullptr) {
-            continue;
+    {
+        std::scoped_lock reload_lock{reload_mutex};
+        for (const auto& color_device : color_devices) {
+            if (color_device == nullptr) {
+                continue;
+            }
+            color_device->ForceUpdate();
         }
-        color_device->ForceUpdate();
     }
 
     // Apply temporary npad type to the real controller
@@ -717,6 +765,7 @@ bool EmulatedController::IsConfiguring() const {
 }
 
 void EmulatedController::SaveCurrentConfig() {
+    std::scoped_lock params_lock{params_mutex};
     const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
     auto& player = Settings::values.players.GetValue()[player_index];
     player.connected = is_connected;
@@ -743,6 +792,7 @@ void EmulatedController::RestoreConfig() {
 }
 
 std::vector<Common::ParamPackage> EmulatedController::GetMappedDevices() const {
+    std::scoped_lock params_lock{params_mutex};
     std::vector<Common::ParamPackage> devices;
     for (const auto& param : button_params) {
         if (!param.Has("engine")) {
@@ -797,6 +847,7 @@ Common::ParamPackage EmulatedController::GetButtonParam(std::size_t index) const
     if (index >= button_params.size()) {
         return {};
     }
+    std::scoped_lock params_lock{params_mutex};
     return button_params[index];
 }
 
@@ -804,6 +855,7 @@ Common::ParamPackage EmulatedController::GetStickParam(std::size_t index) const 
     if (index >= stick_params.size()) {
         return {};
     }
+    std::scoped_lock params_lock{params_mutex};
     return stick_params[index];
 }
 
@@ -811,6 +863,7 @@ Common::ParamPackage EmulatedController::GetMotionParam(std::size_t index) const
     if (index >= motion_params.size()) {
         return {};
     }
+    std::scoped_lock params_lock{params_mutex};
     return motion_params[index];
 }
 
@@ -819,7 +872,10 @@ void EmulatedController::SetButtonParam(std::size_t index, Common::ParamPackage 
     if (index >= button_params.size()) {
         return;
     }
-    button_params[index] = std::move(param);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        button_params[index] = std::move(param);
+    }
     if (reload) {
         ReloadInput();
     }
@@ -829,7 +885,10 @@ void EmulatedController::SetStickParam(std::size_t index, Common::ParamPackage p
     if (index >= stick_params.size()) {
         return;
     }
-    stick_params[index] = std::move(param);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        stick_params[index] = std::move(param);
+    }
     if (reload) {
         ReloadInput();
     }
@@ -840,7 +899,10 @@ void EmulatedController::SetMotionParam(std::size_t index, Common::ParamPackage 
     if (index >= motion_params.size()) {
         return;
     }
-    motion_params[index] = std::move(param);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        motion_params[index] = std::move(param);
+    }
     if (reload) {
         ReloadInput();
     }
@@ -1507,11 +1569,15 @@ bool EmulatedController::SetCameraFormat(
 }
 
 Common::ParamPackage EmulatedController::GetRingParam() const {
+    std::scoped_lock params_lock{params_mutex};
     return ring_params[0];
 }
 
 void EmulatedController::SetRingParam(Common::ParamPackage param) {
-    ring_params[0] = std::move(param);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        ring_params[0] = std::move(param);
+    }
     ReloadInput();
 }
 

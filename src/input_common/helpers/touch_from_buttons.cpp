@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include "common/settings.h"
 #include "input_common/helpers/touch_from_buttons.h"
 
@@ -20,6 +21,10 @@ public:
                 },
         });
         button->ForceUpdate();
+    }
+
+    ~TouchFromButtonDevice() override {
+        button.reset();
     }
 
     void ForceUpdate() override {
@@ -48,12 +53,12 @@ public:
     }
 
     void UpdateButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        const Common::Input::CallbackStatus status{
-            .type = Common::Input::InputType::Touch,
-            .touch_status = GetStatus(button_callback.button_status.value),
-        };
-        if (last_button_value != button_callback.button_status.value) {
-            last_button_value = button_callback.button_status.value;
+        const bool pressed = button_callback.button_status.value;
+        if (last_button_value.exchange(pressed) != pressed) {
+            const Common::Input::CallbackStatus status{
+                .type = Common::Input::InputType::Touch,
+                .touch_status = GetStatus(pressed),
+            };
             TriggerOnChange(status);
         }
     }
@@ -69,7 +74,7 @@ private:
     };
 
     Button button;
-    bool last_button_value;
+    std::atomic<bool> last_button_value{false};
     const float x;
     const float y;
 };

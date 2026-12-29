@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <mutex>
 #include <numbers>
 #include "common/math_util.h"
 #include "common/settings.h"
@@ -66,6 +67,15 @@ public:
         last_y_axis_value = 0.0f;
     }
 
+    ~Stick() override {
+        updater.reset();
+        up.reset();
+        down.reset();
+        left.reset();
+        right.reset();
+        modifier.reset();
+    }
+
     bool IsAngleGreater(float old_angle, float new_angle) const {
         const float top_limit = new_angle + APERTURE;
         return (old_angle > new_angle && old_angle <= top_limit) ||
@@ -122,53 +132,78 @@ public:
     }
 
     void UpdateUpButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        up_status = button_callback.button_status.value;
-        UpdateStatus();
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            up_status = button_callback.button_status.value;
+            status = UpdateStatusLocked();
+        }
+        TriggerOnChange(status);
     }
 
     void UpdateDownButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        down_status = button_callback.button_status.value;
-        UpdateStatus();
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            down_status = button_callback.button_status.value;
+            status = UpdateStatusLocked();
+        }
+        TriggerOnChange(status);
     }
 
     void UpdateLeftButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        left_status = button_callback.button_status.value;
-        UpdateStatus();
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            left_status = button_callback.button_status.value;
+            status = UpdateStatusLocked();
+        }
+        TriggerOnChange(status);
     }
 
     void UpdateRightButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        right_status = button_callback.button_status.value;
-        UpdateStatus();
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            right_status = button_callback.button_status.value;
+            status = UpdateStatusLocked();
+        }
+        TriggerOnChange(status);
     }
 
     void UpdateModButtonStatus(const Common::Input::CallbackStatus& button_callback) {
-        const auto& new_status = button_callback.button_status;
-        const bool new_button_value = new_status.inverted ? !new_status.value : new_status.value;
-        modifier_status.toggle = new_status.toggle;
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            const auto& new_status = button_callback.button_status;
+            const bool new_button_value = new_status.inverted ? !new_status.value : new_status.value;
+            modifier_status.toggle = new_status.toggle;
 
-        // Update button status with current
-        if (!modifier_status.toggle) {
-            modifier_status.locked = false;
-            if (modifier_status.value != new_button_value) {
-                modifier_status.value = new_button_value;
-            }
-        } else {
-            // Toggle button and lock status
-            if (new_button_value && !modifier_status.locked) {
-                modifier_status.locked = true;
-                modifier_status.value = !modifier_status.value;
-            }
-
-            // Unlock button ready for next press
-            if (!new_button_value && modifier_status.locked) {
+            // Update button status with current
+            if (!modifier_status.toggle) {
                 modifier_status.locked = false;
-            }
-        }
+                if (modifier_status.value != new_button_value) {
+                    modifier_status.value = new_button_value;
+                }
+            } else {
+                // Toggle button and lock status
+                if (new_button_value && !modifier_status.locked) {
+                    modifier_status.locked = true;
+                    modifier_status.value = !modifier_status.value;
+                }
 
-        UpdateStatus();
+                // Unlock button ready for next press
+                if (!new_button_value && modifier_status.locked) {
+                    modifier_status.locked = false;
+                }
+            }
+
+            status = UpdateStatusLocked();
+        }
+        TriggerOnChange(status);
     }
 
-    void UpdateStatus() {
+    Common::Input::CallbackStatus UpdateStatusLocked() {
         bool r = right_status;
         bool l = left_status;
         bool u = up_status;
@@ -207,11 +242,11 @@ public:
         last_update = now;
         Common::Input::CallbackStatus status{
             .type = Common::Input::InputType::Stick,
-            .stick_status = GetStatus(),
+            .stick_status = GetStatusLocked(),
         };
         last_x_axis_value = status.stick_status.x.raw_value;
         last_y_axis_value = status.stick_status.y.raw_value;
-        TriggerOnChange(status);
+        return status;
     }
 
     void ForceUpdate() override {
@@ -223,20 +258,24 @@ public:
     }
 
     void SoftUpdate() {
-        Common::Input::CallbackStatus status{
-            .type = Common::Input::InputType::Stick,
-            .stick_status = GetStatus(),
-        };
-        if (last_x_axis_value == status.stick_status.x.raw_value &&
-            last_y_axis_value == status.stick_status.y.raw_value) {
-            return;
+        Common::Input::CallbackStatus status;
+        {
+            std::scoped_lock lock{state_mutex};
+            status = Common::Input::CallbackStatus{
+                .type = Common::Input::InputType::Stick,
+                .stick_status = GetStatusLocked(),
+            };
+            if (last_x_axis_value == status.stick_status.x.raw_value &&
+                last_y_axis_value == status.stick_status.y.raw_value) {
+                return;
+            }
+            last_x_axis_value = status.stick_status.x.raw_value;
+            last_y_axis_value = status.stick_status.y.raw_value;
         }
-        last_x_axis_value = status.stick_status.x.raw_value;
-        last_y_axis_value = status.stick_status.y.raw_value;
         TriggerOnChange(status);
     }
 
-    Common::Input::StickStatus GetStatus() const {
+    Common::Input::StickStatus GetStatusLocked() const {
         Common::Input::StickStatus status{};
         status.x.properties = properties;
         status.y.properties = properties;
@@ -264,6 +303,7 @@ private:
         .toggle = false,
     };
 
+    mutable std::mutex state_mutex;
     Button up;
     Button down;
     Button left;

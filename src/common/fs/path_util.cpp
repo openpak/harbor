@@ -347,7 +347,7 @@ fs::path GetAppDataRoamingDirectory() {
 fs::path GetHomeDirectory() {
     const char* home_env_var = getenv("HOME");
 
-    if (home_env_var) {
+    if (home_env_var && home_env_var[0] != '\0') {
         return fs::path{home_env_var};
     }
 
@@ -368,7 +368,9 @@ fs::path GetHomeDirectory() {
 fs::path GetDataDirectory(const std::string& env_name) {
     const char* data_env_var = getenv(env_name.c_str());
 
-    if (data_env_var) {
+    // Per the XDG Base Directory Specification, empty or relative XDG_*_HOME values are invalid
+    // and must fall back to the $HOME defaults.
+    if (data_env_var && data_env_var[0] == '/') {
         return fs::path{data_env_var};
     }
 

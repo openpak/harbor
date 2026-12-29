@@ -12,17 +12,26 @@
 namespace Core::HID {
 EmulatedConsole::EmulatedConsole() = default;
 
-EmulatedConsole::~EmulatedConsole() = default;
-
-void EmulatedConsole::ReloadFromSettings() {
-    // Using first motion device from player 1. No need to assign any unique config at the moment
-    const auto& player = Settings::values.players.GetValue()[0];
-    motion_params[0] = Common::ParamPackage(player.motions[0]);
-
-    ReloadInput();
+EmulatedConsole::~EmulatedConsole() {
+    UnloadInput();
 }
 
-void EmulatedConsole::SetTouchParams() {
+void EmulatedConsole::ReloadFromSettings() {
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+
+    // Using first motion device from player 1. No need to assign any unique config at the moment
+    const auto& player = Settings::values.players.GetValue()[0];
+    {
+        std::scoped_lock params_lock{params_mutex};
+        motion_params[0] = Common::ParamPackage(player.motions[0]);
+    }
+
+    ReloadInputLocked(old_devices);
+}
+
+void EmulatedConsole::SetTouchParamsLocked() {
+    touch_params = {};
     std::size_t index = 0;
 
     // We can't use mouse as touch if native mouse is enabled
@@ -75,13 +84,39 @@ void EmulatedConsole::SetTouchParams() {
 }
 
 void EmulatedConsole::ReloadInput() {
-    // If you load any device here add the equivalent to the UnloadInput() function
-    SetTouchParams();
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+    ReloadInputLocked(old_devices);
+}
 
-    motion_params[1] = Common::ParamPackage{"engine:virtual_gamepad,port:8,motion:0"};
+void EmulatedConsole::ReloadInputLocked(DetachedDevices& old_devices) {
+    // If you load any device here add the equivalent to the UnloadInput() function
+    ConsoleMotionParams motion_params_copy;
+    TouchParams touch_params_copy;
+    {
+        std::scoped_lock params_lock{params_mutex};
+        SetTouchParamsLocked();
+        motion_params[1] = Common::ParamPackage{"engine:virtual_gamepad,port:8,motion:0"};
+        motion_params_copy = motion_params;
+        touch_params_copy = touch_params;
+    }
+
+    DetachedDevices new_devices;
+    for (std::size_t index = 0; index < new_devices.motion_devices.size(); ++index) {
+        new_devices.motion_devices[index] =
+            Common::Input::CreateInputDevice(motion_params_copy[index]);
+    }
+    for (std::size_t index = 0; index < new_devices.touch_devices.size(); ++index) {
+        new_devices.touch_devices[index] =
+            Common::Input::CreateInputDevice(touch_params_copy[index]);
+    }
+
+    old_devices.motion_devices.swap(motion_devices);
+    motion_devices.swap(new_devices.motion_devices);
+    old_devices.touch_devices.swap(touch_devices);
+    touch_devices.swap(new_devices.touch_devices);
 
     for (std::size_t index = 0; index < motion_devices.size(); ++index) {
-        motion_devices[index] = Common::Input::CreateInputDevice(motion_params[index]);
         if (!motion_devices[index]) {
             continue;
         }
@@ -92,41 +127,39 @@ void EmulatedConsole::ReloadInput() {
     }
 
     // Restore motion state
-    auto& emulated_motion = console.motion_values.emulated;
-    auto& motion = console.motion_state;
-    emulated_motion.ResetRotations();
-    emulated_motion.ResetQuaternion();
-    motion.accel = emulated_motion.GetAcceleration();
-    motion.gyro = emulated_motion.GetGyroscope();
-    motion.rotation = emulated_motion.GetRotations();
-    motion.orientation = emulated_motion.GetOrientation();
-    motion.quaternion = emulated_motion.GetQuaternion();
-    motion.is_at_rest = !emulated_motion.IsMoving(motion_sensitivity);
+    {
+        std::scoped_lock lock{mutex};
+        auto& emulated_motion = console.motion_values.emulated;
+        auto& motion = console.motion_state;
+        emulated_motion.ResetRotations();
+        emulated_motion.ResetQuaternion();
+        motion.accel = emulated_motion.GetAcceleration();
+        motion.gyro = emulated_motion.GetGyroscope();
+        motion.rotation = emulated_motion.GetRotations();
+        motion.orientation = emulated_motion.GetOrientation();
+        motion.quaternion = emulated_motion.GetQuaternion();
+        motion.is_at_rest = !emulated_motion.IsMoving(motion_sensitivity);
+    }
 
     // Unique index for identifying touch device source
-    std::size_t index = 0;
-    for (auto& touch_device : touch_devices) {
-        touch_device = Common::Input::CreateInputDevice(touch_params[index]);
-        if (!touch_device) {
+    for (std::size_t index = 0; index < touch_devices.size(); ++index) {
+        if (!touch_devices[index]) {
             continue;
         }
-        touch_device->SetCallback({
+        touch_devices[index]->SetCallback({
             .on_change =
                 [this, index](const Common::Input::CallbackStatus& callback) {
                     SetTouch(callback, index);
                 },
         });
-        index++;
     }
 }
 
 void EmulatedConsole::UnloadInput() {
-    for (auto& motion : motion_devices) {
-        motion.reset();
-    }
-    for (auto& touch : touch_devices) {
-        touch.reset();
-    }
+    DetachedDevices old_devices;
+    std::scoped_lock reload_lock{reload_mutex};
+    old_devices.motion_devices.swap(motion_devices);
+    old_devices.touch_devices.swap(touch_devices);
 }
 
 void EmulatedConsole::EnableConfiguration() {
@@ -156,11 +189,15 @@ void EmulatedConsole::RestoreConfig() {
 }
 
 Common::ParamPackage EmulatedConsole::GetMotionParam() const {
+    std::scoped_lock params_lock{params_mutex};
     return motion_params[0];
 }
 
 void EmulatedConsole::SetMotionParam(Common::ParamPackage param) {
-    motion_params[0] = std::move(param);
+    {
+        std::scoped_lock params_lock{params_mutex};
+        motion_params[0] = std::move(param);
+    }
     ReloadInput();
 }
 

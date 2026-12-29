@@ -20,8 +20,10 @@
 #include <thread>
 #include <vector>
 
+#include "common/fs/path_util.h"
 #include "common/input.h"
 #include "common/param_package.h"
+#include "core/harbor_calibration/calibration.h"
 #include "core/hle/service/set/setting_formats/system_settings.h"
 #include "core/openpak/secret_store.h"
 #include "frontend_common/firmware_manager.h"
@@ -34,7 +36,9 @@
 #include "harbor_setup/menu_input.h"
 #include "harbor_setup/record.h"
 #include "harbor_setup/wizard.h"
+#include "hid_core/frontend/emulated_console.h"
 #include "hid_core/frontend/emulated_controller.h"
+#include "hid_core/frontend/emulated_devices.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/main.h"
 
@@ -575,6 +579,8 @@ static void TestKeyboardSwitchThreadSafety() {
     input.Initialize();
 
     Core::HID::EmulatedController controller{Core::HID::NpadIdType::Player1};
+    Core::HID::EmulatedConsole console{};
+    Core::HID::EmulatedDevices devices{};
     controller.EnableConfiguration();
 
     const auto kb_a = Common::ParamPackage{InputCommon::GenerateKeyboardParam('C')};
@@ -587,8 +593,20 @@ static void TestKeyboardSwitchThreadSafety() {
     const auto sdl_motion = Common::ParamPackage{
         "engine:sdl,guid:030000005e0400008e02000014010000,port:0,motion:0"};
 
+    auto& player0 = Settings::values.players.GetValue()[0];
+    for (auto& b : player0.buttons) {
+        b = sdl_btn.Serialize();
+    }
+    for (auto& a : player0.analogs) {
+        a = sdl_stick.Serialize();
+    }
+    for (auto& m : player0.motions) {
+        m = sdl_motion.Serialize();
+    }
+
     std::atomic_bool stop{false};
     std::atomic<int> pumps{0};
+    std::atomic<int> bg_reloads{0};
 
     std::thread pump_thread([&] {
         bool down = false;
@@ -613,7 +631,22 @@ static void TestKeyboardSwitchThreadSafety() {
             controller.StatusUpdate();
             controller.SetLedPattern();
             static_cast<void>(controller.SetVibration(false));
+            static_cast<void>(controller.GetMappedDevices());
+            static_cast<void>(controller.GetButtonParam(0));
+            static_cast<void>(controller.GetStickParam(0));
+            static_cast<void>(console.GetMotionParam());
             static_cast<void>(input.GetInputDevices());
+        }
+    });
+
+    // Simulate Service::HID::ResourceManager::Initialize() reloading devices on a worker thread
+    // concurrently with GUI/menu input edits and PumpEvents().
+    std::thread core_reload_thread([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            controller.ReloadFromSettings();
+            console.ReloadFromSettings();
+            devices.ReloadFromSettings();
+            bg_reloads.fetch_add(1, std::memory_order_relaxed);
         }
     });
 
@@ -629,23 +662,103 @@ static void TestKeyboardSwitchThreadSafety() {
             controller.SetMotionParam(i, to_keyboard ? Common::ParamPackage{} : sdl_motion, false);
         }
         controller.ReloadInput();
+        console.SetMotionParam(to_keyboard ? Common::ParamPackage{} : sdl_motion);
     }
 
     stop.store(true, std::memory_order_relaxed);
+    core_reload_thread.join();
     pump_thread.join();
     hid_thread.join();
 
     controller.UnloadInput();
+    console.UnloadInput();
+    devices.UnloadInput();
     input.Shutdown();
 
-    Check(pumps.load() > 0, "input: concurrent keyboard/controller reload under PumpEvents and HID updates");
+    Check(pumps.load() > 0 && bg_reloads.load() > 0,
+          "input: concurrent keyboard/controller/console reload under PumpEvents and HID updates");
 }
+
+static void TestSecretStoreUnavailable(const std::filesystem::path& dir,
+                                       const std::shared_ptr<OpenPak::SecretStore>& memory_store) {
+    const auto saved_nand = Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir);
+    const auto test_nand = dir / "calibration-nand";
+    std::filesystem::create_directories(test_nand);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, test_nand);
+
+    // Create a console calibration while a persistent store is installed (Desktop Mode).
+    OpenPak::SetSecretStore(memory_store);
+    OpenPak::SetSecretStoreDecided();
+    Harbor::Calibration::Reload();
+    const u64 device_id = Harbor::Calibration::Get().DeviceId();
+    Check(device_id != 0 &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready,
+          "calibration: new console calibration is ready with a secret store");
+
+    // Simulate SteamOS Game Mode where org.freedesktop.secrets is unavailable (no store installed).
+    OpenPak::SetSecretStore(nullptr);
+    OpenPak::SetSecretStoreDecided();
+    bool unreadable = false;
+    Check(!OpenPak::LoadHostSecret("missing-without-store", &unreadable) && unreadable,
+          "secret_store: miss without a persistent store reports unreadable");
+    Check(OpenPak::StoreHostSecret("ephemeral-in-memory", "ok"),
+          "secret_store: in-memory fallback still stores within the same process");
+    unreadable = false;
+    Check(OpenPak::LoadHostSecret("ephemeral-in-memory", &unreadable) ==
+                  std::optional<std::string>{"ok"} &&
+              !unreadable,
+          "secret_store: in-memory fallback reads back without unreadable");
+    OpenPak::EraseHostSecret("ephemeral-in-memory");
+
+    Harbor::Calibration::Reload();
+    Check(Harbor::Calibration::Get().DeviceId() == device_id &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::StoreUnavailable,
+          "calibration: existing prodinfo without a secret store is StoreUnavailable, not NotOnThisHost");
+
+    // Returning to a session with the store restores Ready.
+    OpenPak::SetSecretStore(memory_store);
+    Harbor::Calibration::Reload();
+    Check(Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready,
+          "calibration: keys become Ready again when the secret store returns");
+
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, saved_nand);
+    Harbor::Calibration::Reload();
+}
+
+#ifndef _WIN32
+static void TestXdgDataDirectoryFallback() {
+    const char* old_xdg = std::getenv("XDG_DATA_HOME");
+    const std::optional<std::string> saved =
+        old_xdg ? std::optional<std::string>{old_xdg} : std::nullopt;
+    const auto expected_default = Common::FS::GetHomeDirectory() / ".local/share";
+
+    setenv("XDG_DATA_HOME", "", 1);
+    Check(Common::FS::GetDataDirectory("XDG_DATA_HOME") == expected_default,
+          "paths: empty XDG_DATA_HOME falls back to $HOME/.local/share");
+
+    setenv("XDG_DATA_HOME", "relative/xdg", 1);
+    Check(Common::FS::GetDataDirectory("XDG_DATA_HOME") == expected_default,
+          "paths: relative XDG_DATA_HOME falls back to $HOME/.local/share");
+
+    setenv("XDG_DATA_HOME", "/var/tmp/harbor-xdg-test", 1);
+    Check(Common::FS::GetDataDirectory("XDG_DATA_HOME") ==
+              std::filesystem::path{"/var/tmp/harbor-xdg-test"},
+          "paths: absolute XDG_DATA_HOME is respected");
+
+    if (saved) {
+        setenv("XDG_DATA_HOME", saved->c_str(), 1);
+    } else {
+        unsetenv("XDG_DATA_HOME");
+    }
+}
+#endif
 
 int main() {
     const char* tmp = std::getenv("TMPDIR");
     const auto dir = std::filesystem::path(tmp ? tmp : ".") / "harbor-setup-selftest";
     std::filesystem::create_directories(dir);
-    OpenPak::SetSecretStore(std::make_shared<MemorySecretStore>());
+    auto memory_store = std::make_shared<MemorySecretStore>();
+    OpenPak::SetSecretStore(memory_store);
     OpenPak::SetSecretStoreDecided();
 
     TestRecord(dir);
@@ -661,6 +774,10 @@ int main() {
     TestChime();
     TestInputStore(dir);
     TestKeyboardSwitchThreadSafety();
+    TestSecretStoreUnavailable(dir, memory_store);
+#ifndef _WIN32
+    TestXdgDataDirectoryFallback();
+#endif
 
     std::filesystem::remove_all(dir);
     if (failures) {
