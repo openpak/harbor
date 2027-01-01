@@ -28,6 +28,8 @@ SPDX-License-Identifier: AGPL-3.0-only
     <string name="harbor_connecting">Connecting to OpenPak…</string>
     <string name="harbor_starting">Starting…</string>
     <string name="harbor_loading_home">Loading HOME…</string>
+    <string name="harbor_loading_game">Loading %1$s…</string>
+    <string name="harbor_loading_game_generic">Loading game…</string>
     <string name="harbor_menu_power">Power button (hold)</string>
     <string name="harbor_stopping">Stopping the console…</string>
     <string name="harbor_stopped">Harbor stopped</string>
@@ -35,8 +37,12 @@ SPDX-License-Identifier: AGPL-3.0-only
     <string name="harbor_start_again">Start again</string>
     <string name="harbor_back">Back</string>
     <string name="harbor_stop_root_exited">The console\'s root program exited.</string>
+    <string name="harbor_stop_game_exited">The game stopped.</string>
     <string name="harbor_stop_home_failed">The HOME menu could not be loaded (see the log).</string>
+    <string name="harbor_stop_game_failed">The game could not be loaded (see the log).</string>
     <string name="harbor_stop_renderer">The renderer could not start (see the log).</string>
+    <string name="harbor_cannot_open_game">Harbor could not open this game file. Make sure it is a Switch game and that your launcher granted access to it.</string>
+    <string name="harbor_cannot_open_game_file_uri">Harbor could not read this file path. Configure your launcher to open games with a content URI.</string>
     <string name="harbor_driver_lead">The Vulkan driver the console starts with. Start with the phone\'s driver; try an installed Turnip driver when something draws wrong.</string>
     <string name="harbor_driver_chosen">%1$s (chosen)</string>
     <string name="harbor_driver_install">Install driver…</string>

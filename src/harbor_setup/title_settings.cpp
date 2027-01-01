@@ -145,6 +145,7 @@ void Exited(u64 title_id) {
 const std::vector<Settings::BasicSetting*>& PerGame() {
     static const std::vector<Settings::BasicSetting*> settings{
         &Settings::values.use_asynchronous_shaders,
+        &Settings::values.shader_prewarm_mode,
         &Settings::values.frame_gen,
         &Settings::values.frame_gen_multiplier,
         &Settings::values.frame_gen_target_rate,

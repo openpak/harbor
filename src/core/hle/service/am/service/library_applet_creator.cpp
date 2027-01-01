@@ -154,7 +154,8 @@ std::shared_ptr<ILibraryAppletAccessor> CreateGuestApplet(Core::System& system,
                                                           AppletId applet_id,
                                                           LibraryAppletMode mode) {
     auto program_id = static_cast<u64>(AppletIdToProgramId(applet_id));
-    if (system.GetAppletManager().IsHomeSession()) {
+    if (system.GetAppletManager().IsHomeSession() ||
+        !IsProgramInstalled(system, static_cast<AppletProgramId>(program_id))) {
         const auto firmware_id = AppletIdToFirmware23ProgramId(applet_id);
         if (firmware_id != static_cast<AppletProgramId>(0) &&
             IsProgramInstalled(system, firmware_id)) {

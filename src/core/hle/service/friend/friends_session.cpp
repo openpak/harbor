@@ -20,6 +20,7 @@
 #include "core/hle/service/set/system_settings_server.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/openpak/baas.h"
+#include "core/openpak/home_badges.h"
 #include "core/openpak/platform.h"
 #include "core/openpak/push.h"
 #include "core/openpak/session.h"
@@ -353,6 +354,7 @@ void FriendsSession::Unregister(NotificationListener* listener) {
 }
 
 void FriendsSession::PostFriendListUpdate() {
+    OpenPak::HomeBadges::NotifyFriendsChanged();
     worker.Post([this, user = OpenPak::Platform::ProfileId()] {
         if (user.empty()) {
             return;

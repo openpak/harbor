@@ -22,12 +22,14 @@ add_executable(tests
     core/hle_ipc_domain.cpp
     core/lan_streamer.cpp
     core/nce_patcher_reach.cpp
+    core/openpak_home_badges.cpp
     core/page_table_traversal.cpp
     core/pico_park.cpp
     core/internal_network/network.cpp
     video_core/memory_tracker.cpp
     video_core/render_pass_attachment.cpp
     video_core/memory_budget.cpp
+    video_core/shader_warm.cpp
     video_core/texture_cache_nonfinite.cpp
     input_common/calibration_configuration_job.cpp
 )

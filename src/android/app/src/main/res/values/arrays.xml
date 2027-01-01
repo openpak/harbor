@@ -554,6 +554,17 @@
         <item>2</item>
     </integer-array>
 
+    <string-array name="shaderPrewarmModeNames">
+        <item>@string/shader_prewarm_off</item>
+        <item>@string/shader_prewarm_background</item>
+        <item>@string/shader_prewarm_before_start</item>
+    </string-array>
+    <integer-array name="shaderPrewarmModeValues">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+    </integer-array>
+
     <string-array name="gpuFenceBehaviorNames">
         <item>@string/gpu_fence_behavior_default</item>
         <item>@string/gpu_fence_behavior_immediate</item>

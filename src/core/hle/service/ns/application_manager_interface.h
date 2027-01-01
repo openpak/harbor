@@ -32,7 +32,7 @@ void NotifyApplicationRecordsChanged();
 
 class IApplicationManagerInterface final : public ServiceFramework<IApplicationManagerInterface> {
 public:
-    explicit IApplicationManagerInterface(Core::System& system_);
+    explicit IApplicationManagerInterface(Core::System& system_, u64 caller_program_id_ = 0);
     ~IApplicationManagerInterface() override;
 
     void SignalRecordUpdate();
@@ -179,6 +179,7 @@ private:
     Event unknown4008_event;
     Event vgc_notification_event;
     Event present_event;
+    u64 caller_program_id{};
 };
 
 } // namespace Service::NS

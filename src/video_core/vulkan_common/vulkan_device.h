@@ -65,6 +65,7 @@ VK_DEFINE_HANDLE(VmaAllocator)
     FEATURE(EXT, ExtendedDynamicState, EXTENDED_DYNAMIC_STATE, extended_dynamic_state)             \
     FEATURE(EXT, ExtendedDynamicState2, EXTENDED_DYNAMIC_STATE_2, extended_dynamic_state2)         \
     FEATURE(EXT, ExtendedDynamicState3, EXTENDED_DYNAMIC_STATE_3, extended_dynamic_state3)         \
+    FEATURE(EXT, GraphicsPipelineLibrary, GRAPHICS_PIPELINE_LIBRARY, graphics_pipeline_library)    \
     FEATURE(EXT, 4444Formats, 4444_FORMATS, format_a4b4g4r4)                                       \
     FEATURE(EXT, IndexTypeUint8, INDEX_TYPE_UINT8, index_type_uint8)                               \
     FEATURE(EXT, LineRasterization, LINE_RASTERIZATION, line_rasterization)                        \
@@ -100,6 +101,7 @@ VK_DEFINE_HANDLE(VmaAllocator)
     EXTENSION(KHR, DEPTH_STENCIL_RESOLVE, depth_stencil_resolve)                                   \
     EXTENSION(KHR, DRAW_INDIRECT_COUNT, draw_indirect_count)                                       \
     EXTENSION(KHR, DRIVER_PROPERTIES, driver_properties)                                           \
+    EXTENSION(KHR, PIPELINE_LIBRARY, pipeline_library)                                             \
     EXTENSION(KHR, PUSH_DESCRIPTOR, push_descriptor)                                               \
     EXTENSION(KHR, SAMPLER_MIRROR_CLAMP_TO_EDGE, sampler_mirror_clamp_to_edge)                     \
     EXTENSION(KHR, SHADER_FLOAT_CONTROLS, shader_float_controls)                                   \
@@ -332,6 +334,11 @@ public:
     /// Returns the PCI vendor ID (0x1002 = AMD, 0x10DE = NVIDIA, 0x8086 = Intel).
     u32 GetVendorID() const {
         return properties.properties.vendorID;
+    }
+
+    /// Returns the PCI/SoC device ID of the physical device.
+    u32 GetDeviceID() const {
+        return properties.properties.deviceID;
     }
 
     /// Returns true on AMD/Xclipse hardware that misreads vertex streams whose stride is not a
@@ -776,6 +783,24 @@ FN_MAX_LIMIT_LIST
     /// Returns true if the device supports VK_EXT_color_write_enable.
     bool IsExtColorWriteEnableSupported() const {
         return extensions.color_write_enable;
+    }
+
+    /// Returns true if the device supports VK_EXT_graphics_pipeline_library.
+    bool IsExtGraphicsPipelineLibrarySupported() const {
+        return extensions.graphics_pipeline_library && extensions.pipeline_library;
+    }
+
+    /// Returns true if GPL supports fast linking without shader recompilation.
+    bool SupportsGraphicsPipelineLibraryFastLinking() const {
+        return IsExtGraphicsPipelineLibrarySupported() &&
+               properties.graphics_pipeline_library.graphicsPipelineLibraryFastLinking != VK_FALSE;
+    }
+
+    /// Returns true if GPL allows independent interpolation decorations across stages.
+    bool SupportsGraphicsPipelineLibraryIndependentInterpolation() const {
+        return IsExtGraphicsPipelineLibrarySupported() &&
+               properties.graphics_pipeline_library
+                   .graphicsPipelineLibraryIndependentInterpolationDecoration != VK_FALSE;
     }
 
     /// Returns true if the device supports VK_EXT_border_color_swizzle.
@@ -1241,6 +1266,7 @@ private:
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT graphics_pipeline_library{};
 
         VkPhysicalDeviceProperties properties{};
     };

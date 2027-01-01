@@ -16,7 +16,8 @@ namespace Service::NS {
 class IReadOnlyApplicationControlDataInterface final
     : public ServiceFramework<IReadOnlyApplicationControlDataInterface> {
 public:
-    explicit IReadOnlyApplicationControlDataInterface(Core::System& system_);
+    explicit IReadOnlyApplicationControlDataInterface(Core::System& system_,
+                                                      u64 caller_program_id_ = 0);
     ~IReadOnlyApplicationControlDataInterface() override;
 
     Result GetApplicationControlData(OutBuffer<BufferAttr_HipcMapAlias> out_buffer,
@@ -54,6 +55,13 @@ public:
         u8 flag1,
         u8 flag2,
         u64 application_id);
+
+private:
+    bool IsQlaunchCaller() const {
+        return caller_program_id == 0x0100000000001000ULL;
+    }
+
+    u64 caller_program_id{};
 };
 
 } // namespace Service::NS

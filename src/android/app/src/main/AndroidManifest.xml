@@ -51,7 +51,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <meta-data android:name="com.oneplus.gamespace.gamebooster" android:value="true" />
         <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
 
-        <!-- Harbor's launcher: boots the console's HOME menu, or opens the setup until it is ready. -->
+        <!-- Harbor's launcher: boots the console's HOME menu (or a game opened by an external
+             launcher via ACTION_VIEW), or opens the setup until it is ready. -->
         <activity
             android:name="org.yuzu.yuzu_emu.harbor.HarborStartActivity"
             android:exported="true"
@@ -63,6 +64,16 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.GAME" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
             </intent-filter>
         </activity>
 

@@ -434,12 +434,15 @@ object NativeLibrary {
         // Harbor: a console that could not boot shows why on the stopped screen, not Eden's dialog.
         if (HarborConsole.active) {
             Log.error("[Harbor] the console did not boot: result $resultCode")
+            val stopReasonRes = when {
+                resultCode == ErrorVideoCore -> R.string.harbor_stop_renderer
+                HarborConsole.launchGameUri != null -> R.string.harbor_stop_game_failed
+                else -> R.string.harbor_stop_home_failed
+            }
             emulationActivity.runOnUiThread {
                 HarborConsole.showStopped(
                     emulationActivity,
-                    emulationActivity.getString(
-                        if (resultCode == ErrorVideoCore) R.string.harbor_stop_renderer else R.string.harbor_stop_home_failed
-                    )
+                    emulationActivity.getString(stopReasonRes)
                 )
             }
             return

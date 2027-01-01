@@ -26,6 +26,10 @@ struct ChannelState;
 }
 } // namespace Tegra
 
+namespace VideoCommon::ShaderWarm {
+struct WarmShaderRecord;
+} // namespace VideoCommon::ShaderWarm
+
 namespace VideoCore {
 
 enum class LoadCallbackStage {
@@ -161,6 +165,9 @@ public:
     /// Initialize disk cached resources for the game being emulated
     virtual void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                    const DiskResourceLoadCallback& callback) {}
+
+    /// Enqueue a shader program discovered at load time (e.g. NVN HLE) for background pre-warming.
+    virtual void SubmitWarmShader(VideoCommon::ShaderWarm::WarmShaderRecord&& record) {}
 
     virtual void InitializeChannel(Tegra::Control::ChannelState& channel) {}
 

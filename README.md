@@ -15,6 +15,7 @@ OpenPak's Harbor Emulator.
 
 - Lets you play Switch games online through OpenPak's replacement services, with an OpenPak account, friends, invitations, news and cloud saves.
 - Runs the firmware's own HOME menu, setup and applets from a firmware dump you supply, and ten of the firmware's system modules as guest processes.
+- Integrates live OpenPak HOME screen badges directly into `ns` (`GetApplicationControlData*` / `GetApplicationView*` for `qlaunch` only) and `ovln` (`src/core/openpak/home_badges*.{h,cpp}`): online player count pills (emerald normally, cyan when OpenPak friends from `OpenPak::Baas::Friends()` are playing), live `EVENT` tags, amber `↑` game update badges via `POST https://openpak.org/api/v1/switch/home`, opt-in supported corner marks, hovered NACP title banner status, and opt-in native `overlayDisp` live event alerts. Every toggle is configurable live (zero restart) in Harbor's F1 console menu under **Harbor → HOME screen** (`Settings::values.openpak_home_*`).
 - Is built on Eden, which descends from yuzu. Harbor is maintained by OpenPak and is not an official Eden release.
 
 ## PICO PARK private lobbies

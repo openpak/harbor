@@ -967,9 +967,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
             binding.loadingTitle.text = ""
         }
         if (HarborConsole.active) {
-            // Harbor: HOME loads behind a Harbor page (Borealis), not Eden's loading card.
+            // Harbor: HOME or a direct game loads behind a Harbor page (Borealis), not Eden's loading card.
             binding.loadingIndicator.visibility = View.GONE
-            harborShowLoading(getString(R.string.harbor_loading_home))
+            harborShowLoading(harborLoadingLabel())
         }
         binding.loadingTitle.isSelected = true
         binding.loadingText.isSelected = true
@@ -1079,7 +1079,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     .setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
                 ViewUtils.hideView(binding.surfaceInputOverlay)
                 if (HarborConsole.active) {
-                    harborShowLoading(getString(R.string.harbor_loading_home))
+                    harborShowLoading(harborLoadingLabel())
                 } else {
                     ViewUtils.showView(binding.loadingIndicator)
                 }
@@ -1563,6 +1563,19 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     harborHideLoading("time limit")
                 else -> handler.postDelayed(this, HARBOR_BOOT_POLL_MS)
             }
+        }
+    }
+
+    private fun harborLoadingLabel(): String {
+        if (HarborConsole.launchGameUri == null) {
+            return getString(R.string.harbor_loading_home)
+        }
+        val title = HarborConsole.launchGameTitle?.takeIf { it.isNotBlank() }
+            ?: game?.title?.takeIf { it.isNotBlank() }
+        return if (title != null) {
+            getString(R.string.harbor_loading_game, title)
+        } else {
+            getString(R.string.harbor_loading_game_generic)
         }
     }
 

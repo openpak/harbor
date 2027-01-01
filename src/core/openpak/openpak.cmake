@@ -74,6 +74,9 @@ target_sources(core PRIVATE
     ${HARBOR_OPENPAK_SOURCES}
     openpak/async_worker.cpp
     openpak/async_worker.h
+    openpak/home_badges.cpp
+    openpak/home_badges.h
+    openpak/home_badges_core.h
 )
 
 # harbor-openpak-check: the self-check (ceiling signatures, redirect precedence, fail-closed

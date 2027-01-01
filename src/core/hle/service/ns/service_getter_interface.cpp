@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/cmif_serialization.h"
+#include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/ns/account_proxy_interface.h"
 #include "core/hle/service/ns/application_manager_interface.h"
 #include "core/hle/service/ns/application_version_interface.h"
@@ -22,13 +24,13 @@ IServiceGetterInterface::IServiceGetterInterface(Core::System& system_, const ch
     // clang-format off
     static const FunctionInfo functions[] = {
         {7988, D<&IServiceGetterInterface::GetDynamicRightsInterface>, "GetDynamicRightsInterface"},
-        {7989, D<&IServiceGetterInterface::GetReadOnlyApplicationControlDataInterface>, "GetReadOnlyApplicationControlDataInterface"},
+        {7989, &IServiceGetterInterface::GetReadOnlyApplicationControlDataInterfaceIpc, "GetReadOnlyApplicationControlDataInterface"},
         {7991, D<&IServiceGetterInterface::GetReadOnlyApplicationRecordInterface>, "GetReadOnlyApplicationRecordInterface"},
         {7992, D<&IServiceGetterInterface::GetECommerceInterface>, "GetECommerceInterface"},
         {7993, D<&IServiceGetterInterface::GetApplicationVersionInterface>, "GetApplicationVersionInterface"},
         {7994, D<&IServiceGetterInterface::GetFactoryResetInterface>, "GetFactoryResetInterface"},
         {7995, D<&IServiceGetterInterface::GetAccountProxyInterface>, "GetAccountProxyInterface"},
-        {7996, D<&IServiceGetterInterface::GetApplicationManagerInterface>, "GetApplicationManagerInterface"},
+        {7996, &IServiceGetterInterface::GetApplicationManagerInterfaceIpc, "GetApplicationManagerInterface"},
         {7997, D<&IServiceGetterInterface::GetDownloadTaskInterface>, "GetDownloadTaskInterface"},
         {7998, D<&IServiceGetterInterface::GetContentManagementInterface>, "GetContentManagementInterface"},
         {7999, D<&IServiceGetterInterface::GetDocumentInterface>, "GetDocumentInterface"},
@@ -52,6 +54,19 @@ Result IServiceGetterInterface::GetReadOnlyApplicationControlDataInterface(
     LOG_DEBUG(Service_NS, "called");
     *out_interface = std::make_shared<IReadOnlyApplicationControlDataInterface>(system);
     R_SUCCEED();
+}
+
+void IServiceGetterInterface::GetReadOnlyApplicationControlDataInterfaceIpc(
+    HLERequestContext& ctx) {
+    LOG_DEBUG(Service_NS, "called");
+    u64 caller_program_id = 0;
+    if (const auto* owner = ctx.GetThread().GetOwnerProcess(); owner != nullptr) {
+        caller_program_id = owner->GetProgramId();
+    }
+    IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+    rb.Push(ResultSuccess);
+    rb.PushIpcInterface(
+        ctx, std::make_shared<IReadOnlyApplicationControlDataInterface>(system, caller_program_id));
 }
 
 Result IServiceGetterInterface::GetReadOnlyApplicationRecordInterface(
@@ -94,6 +109,18 @@ Result IServiceGetterInterface::GetApplicationManagerInterface(
     LOG_DEBUG(Service_NS, "called");
     *out_interface = std::make_shared<IApplicationManagerInterface>(system);
     R_SUCCEED();
+}
+
+void IServiceGetterInterface::GetApplicationManagerInterfaceIpc(HLERequestContext& ctx) {
+    LOG_DEBUG(Service_NS, "called");
+    u64 caller_program_id = 0;
+    if (const auto* owner = ctx.GetThread().GetOwnerProcess(); owner != nullptr) {
+        caller_program_id = owner->GetProgramId();
+    }
+    IPC::ResponseBuilder rb{ctx, 2, 0, 1};
+    rb.Push(ResultSuccess);
+    rb.PushIpcInterface(
+        ctx, std::make_shared<IApplicationManagerInterface>(system, caller_program_id));
 }
 
 Result IServiceGetterInterface::GetDownloadTaskInterface(

@@ -110,11 +110,15 @@ class HarborStoppedActivity : HarborScreenActivity() {
         }
         // The stopped console's session ends before the launcher signs in again.
         HarborConsole.endOpenPakSession()
-        startActivity(
-            Intent(this, HarborStartActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        )
+        val startIntent = Intent(this, HarborStartActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        HarborConsole.launchGameUri?.let { uri ->
+            startIntent.action = Intent.ACTION_VIEW
+            startIntent.data = uri
+            HarborConsole.attachLaunchUriPermission(startIntent, uri)
+        }
+        startActivity(startIntent)
         finish()
     }
 

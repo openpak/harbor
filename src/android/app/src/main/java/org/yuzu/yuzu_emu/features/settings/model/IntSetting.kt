@@ -30,6 +30,7 @@ enum class IntSetting(override val key: String) : AbstractIntSetting {
     RENDERER_ASPECT_RATIO("aspect_ratio"),
 
     RENDERER_DYNA_STATE("dyna_state"),
+    SHADER_PREWARM_MODE("shader_prewarm_mode"),
     DMA_ACCURACY("dma_accuracy"),
     GPU_FENCE_BEHAVIOR("gpu_fence_behavior"),
     FRAME_PACING_MODE("frame_pacing_mode"),

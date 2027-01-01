@@ -740,6 +740,15 @@ abstract class SettingsItem(
                 )
             )
             put(
+                SingleChoiceSetting(
+                    IntSetting.SHADER_PREWARM_MODE,
+                    titleId = R.string.shader_prewarm_mode,
+                    descriptionId = R.string.shader_prewarm_mode_description,
+                    choicesId = R.array.shaderPrewarmModeNames,
+                    valuesId = R.array.shaderPrewarmModeValues
+                )
+            )
+            put(
                 SwitchSetting(
                     BooleanSetting.RENDERER_FORCE_MAX_CLOCK,
                     titleId = R.string.renderer_force_max_clock,

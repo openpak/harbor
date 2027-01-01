@@ -257,6 +257,11 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Enables GPU vendor-specific pipeline cache.\nThis option can improve shader loading "
               "time significantly in cases where the Vulkan driver does not store pipeline cache "
               "files internally."));
+    INSERT(Settings, shader_prewarm_mode, tr("Shader pre-warming:"),
+           tr("Prepares shaders ahead of gameplay to reduce stutter during play.\n"
+              "During loading warms shaders in the background as a game loads them.\n"
+              "Before game start also pre-warms saved shaders on the loading screen whenever "
+              "new shaders are recorded or the graphics driver changes."));
     INSERT(Settings, enable_compute_pipelines, tr("Enable Compute Pipelines (Intel Vulkan Only)"),
            tr("Required by some games.\nThis setting only exists for Intel "
               "proprietary drivers and may crash if enabled.\nCompute pipelines are always enabled "
@@ -423,6 +428,12 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           {
                               PAIR(GpuAccuracy, Low, tr("Fast")),
                               PAIR(GpuAccuracy, High, tr("Accurate")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::ShaderPrewarmMode>::Index(),
+                          {
+                              PAIR(ShaderPrewarmMode, Off, tr("Off")),
+                              PAIR(ShaderPrewarmMode, Background, tr("During loading")),
+                              PAIR(ShaderPrewarmMode, BeforeStart, tr("Before game start")),
                           }});
     translations->insert({Settings::EnumMetadata<Settings::DmaAccuracy>::Index(),
                           {

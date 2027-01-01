@@ -107,6 +107,23 @@ object GameHelper {
         NativeLibrary.addFileToFilesystemProvider(game.path)
     }
 
+    /**
+     * Registers an externally launched game URI (and any readable sibling add-ons in its parent
+     * folder) with the native filesystem provider without clearing the scanned Harbor library.
+     */
+    fun registerExternalGameContent(gameUri: Uri) {
+        val mountedContainerUris = mutableSetOf<String>()
+        mountGameFolderContent(gameUri, mountedContainerUris)
+        val path = if (gameUri.scheme == "file") {
+            gameUri.path ?: gameUri.toString()
+        } else {
+            gameUri.toString()
+        }
+        if (mountedContainerUris.add(path)) {
+            NativeLibrary.addFileToFilesystemProvider(path)
+        }
+    }
+
     // File extensions considered as external content, buuut should
     // be done better imo.
     private val externalContentExtensions = setOf("nsp", "xci")

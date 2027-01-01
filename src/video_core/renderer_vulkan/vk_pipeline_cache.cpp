@@ -15,6 +15,7 @@
 #include <vector>
 #include <bit>
 #include <numeric>
+#include <boost/container/static_vector.hpp>
 #include "common/harbor_crash.h"
 #include "common/cityhash.h"
 #include "common/fs/fs.h"
@@ -37,12 +38,14 @@
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_cache.h"
 #include "video_core/shader_environment.h"
 #include "video_core/shader_notify.h"
+#include "video_core/shader_warm/shader_warm.h"
 #include "video_core/surface.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -69,7 +72,102 @@ using VideoCommon::GraphicsEnvironment;
 constexpr u32 CACHE_VERSION = 19;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
+constexpr size_t MAX_PENDING_LIVE_WARM_JOBS = 256;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
+
+u64 MakeWarmDedupKey(Shader::Stage stage, u64 unique_hash) noexcept {
+    return unique_hash ^ (static_cast<u64>(stage) * 0x9e3779b97f4a7c15ULL);
+}
+
+size_t GetWarmPipelineWorkers(const Device& device,
+                              [[maybe_unused]] size_t total_workers) noexcept {
+    if (device.HasBrokenParallelShaderCompiling()) {
+        return 1ULL;
+    }
+#ifdef __ANDROID__
+    return 1ULL;
+#else
+    return std::clamp<size_t>(total_workers / 2ULL, 1ULL, 4ULL);
+#endif
+}
+
+boost::container::static_vector<VkDynamicState, 34> BuildWarmDynamicStates(
+    const Device& device, const DynamicFeatures& dynamic_features) {
+    boost::container::static_vector<VkDynamicState, 34> dynamic_states{
+        VK_DYNAMIC_STATE_VIEWPORT,           VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_DEPTH_BIAS,         VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        VK_DYNAMIC_STATE_DEPTH_BOUNDS,       VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+        VK_DYNAMIC_STATE_LINE_WIDTH,
+    };
+    if (dynamic_features.has_extended_dynamic_state) {
+        static constexpr std::array extended{
+            VK_DYNAMIC_STATE_CULL_MODE_EXT,
+            VK_DYNAMIC_STATE_FRONT_FACE_EXT,
+            VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT,
+            VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE_EXT,
+            VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT,
+            VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE_EXT,
+            VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE_EXT,
+            VK_DYNAMIC_STATE_STENCIL_OP_EXT,
+            VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY_EXT,
+        };
+        dynamic_states.insert(dynamic_states.end(), extended.begin(), extended.end());
+        if (!dynamic_features.has_dynamic_vertex_input) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE_EXT);
+        }
+    }
+    if (dynamic_features.has_dynamic_vertex_input) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_VERTEX_INPUT_EXT);
+    }
+    if (dynamic_features.has_extended_dynamic_state_2) {
+        static constexpr std::array extended2{
+            VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE_EXT,
+            VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE_EXT,
+            VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE_EXT,
+        };
+        dynamic_states.insert(dynamic_states.end(), extended2.begin(), extended2.end());
+    }
+    if (dynamic_features.has_extended_dynamic_state_2_logic_op) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_LOGIC_OP_EXT);
+    }
+    if (dynamic_features.has_extended_dynamic_state_3_blend) {
+        static constexpr std::array extended3{
+            VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT,
+            VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT,
+            VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT,
+        };
+        dynamic_states.insert(dynamic_states.end(), extended3.begin(), extended3.end());
+    }
+    if (!dynamic_features.has_extended_dynamic_state_3_blend &&
+        dynamic_features.has_color_write_enable) {
+        dynamic_states.push_back(VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT);
+    }
+    if (dynamic_features.has_extended_dynamic_state_3_enables) {
+        if (device.SupportsDynamicState3DepthClampEnable()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT);
+        }
+        if (device.SupportsDynamicState3LogicOpEnable()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT);
+        }
+        if (device.SupportsDynamicState3LineRasterizationMode()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT);
+        }
+        if (device.SupportsDynamicState3ConservativeRasterizationMode()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_CONSERVATIVE_RASTERIZATION_MODE_EXT);
+        }
+        if (device.SupportsDynamicState3LineStippleEnable()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT);
+        }
+        if (device.SupportsDynamicState3AlphaToCoverageEnable()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT);
+        }
+        if (device.SupportsDynamicState3AlphaToOneEnable()) {
+            dynamic_states.push_back(VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT);
+        }
+    }
+    return dynamic_states;
+}
 
 template <typename Container>
 auto MakeSpan(Container& container) {
@@ -357,6 +455,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue()},
       workers(device.HasBrokenParallelShaderCompiling() ? 1ULL : GetTotalPipelineWorkers(),
               "VkPipelineBuilder", {}, Common::ThreadPlacement::Background),
+      warm_workers(GetWarmPipelineWorkers(device, GetTotalPipelineWorkers()), "VkShaderWarm", {},
+                   Common::ThreadPlacement::Background),
       serialization_thread(1, "VkPipelineSerialization", {},
                            Common::ThreadPlacement::Background) {
     const auto& float_control{device.FloatControlProperties()};
@@ -583,6 +683,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
 }
 
 PipelineCache::~PipelineCache() {
+    warm_shutdown.store(true, std::memory_order_release);
+    warm_workers.WaitForRequests();
+    serialization_thread.WaitForRequests();
+    const u64 compiled = live_warm_compiled.load(std::memory_order_relaxed);
+    const u64 failed = live_warm_failed.load(std::memory_order_relaxed);
+    if (compiled > 0 || failed > 0) {
+        LOG_INFO(Render_Vulkan,
+                 "Shader pre-warm live summary: compiled={}, failed={}, gpl={}", compiled, failed,
+                 device.IsExtGraphicsPipelineLibrarySupported() ? "on" : "off");
+    }
     if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
         SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
                                      CACHE_VERSION);
@@ -634,6 +744,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         return;
     }
     if (!pipeline_cache_filename.empty()) {
+        warm_workers.WaitForRequests();
         serialization_thread.WaitForRequests();
         if (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty()) {
             SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
@@ -648,6 +759,11 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         return;
     }
     pipeline_cache_filename = base_dir / "vulkan.bin";
+    {
+        std::scoped_lock lk{warm_mutex};
+        warm_file_filename = base_dir / "warm-shaders.bin";
+        seen_warm_hashes.clear();
+    }
 
     const auto load_start = std::chrono::steady_clock::now();
     size_t initial_cache_size = 0;
@@ -785,17 +901,43 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                                      .count();
     LOG_INFO(Render_Vulkan, "Loaded {} pipelines in {:.1f} ms", state.built, load_elapsed_ms);
 
+    // Seed warm deduplication set with shaders already built from vulkan.bin.
+    {
+        std::scoped_lock lk{warm_mutex};
+        for (const auto& [ckey, _] : compute_cache) {
+            seen_warm_hashes.insert(MakeWarmDedupKey(Shader::Stage::Compute, ckey.unique_hash));
+        }
+        static constexpr std::array<Shader::Stage, 6> gfx_stages{
+            Shader::Stage::VertexA,       Shader::Stage::VertexB,
+            Shader::Stage::TessellationControl, Shader::Stage::TessellationEval,
+            Shader::Stage::Geometry,      Shader::Stage::Fragment,
+        };
+        for (const auto& [gkey, _] : graphics_cache) {
+            for (size_t i = 0; i < gfx_stages.size(); ++i) {
+                if (gkey.unique_hashes[i] != 0) {
+                    seen_warm_hashes.insert(MakeWarmDedupKey(gfx_stages[i], gkey.unique_hashes[i]));
+                }
+            }
+        }
+    }
+
+    PrewarmTitleShaders(title_id, stop_loading, callback, initial_cache_size > 0);
+
     if (use_vulkan_pipeline_cache) {
         size_t size = 0;
         if (vulkan_pipeline_cache) {
             vulkan_pipeline_cache.Read(&size, nullptr);
         }
         last_cache_size.store(size, std::memory_order_relaxed);
-        last_flush = std::chrono::steady_clock::now();
+        {
+            std::scoped_lock lk{flush_mutex};
+            pipelines_since_flush = 0;
+            last_flush = std::chrono::steady_clock::now();
+        }
         if (size != initial_cache_size && size > 0) {
-            serialization_thread.QueueWork([this]() {
-                SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                             CACHE_VERSION);
+            const auto cache_path = vulkan_pipeline_cache_filename;
+            serialization_thread.QueueWork([this, cache_path]() {
+                SerializeVulkanPipelineCache(cache_path, vulkan_pipeline_cache, CACHE_VERSION);
             });
         }
     }
@@ -806,27 +948,34 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
 }
 
 void PipelineCache::QueueVulkanPipelineCacheFlush() {
-    if (!use_vulkan_pipeline_cache || vulkan_pipeline_cache_filename.empty()) {
+    if (!use_vulkan_pipeline_cache) {
         return;
     }
-    if (++pipelines_since_flush < VULKAN_CACHE_FLUSH_PIPELINES) {
-        return;
+    std::filesystem::path cache_path;
+    {
+        std::scoped_lock lk{flush_mutex};
+        if (vulkan_pipeline_cache_filename.empty()) {
+            return;
+        }
+        if (++pipelines_since_flush < VULKAN_CACHE_FLUSH_PIPELINES) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto megabytes = last_cache_size.load(std::memory_order_relaxed) / (1024 * 1024);
+        const std::chrono::seconds interval{
+            std::max<size_t>(VULKAN_CACHE_FLUSH_MIN_SECONDS, megabytes)};
+        if (last_flush.time_since_epoch().count() != 0 && now - last_flush < interval) {
+            return;
+        }
+        if (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        pipelines_since_flush = 0;
+        last_flush = now;
+        cache_path = vulkan_pipeline_cache_filename;
     }
-    const auto now = std::chrono::steady_clock::now();
-    const auto megabytes = last_cache_size.load(std::memory_order_relaxed) / (1024 * 1024);
-    const std::chrono::seconds interval{
-        std::max<size_t>(VULKAN_CACHE_FLUSH_MIN_SECONDS, megabytes)};
-    if (last_flush.time_since_epoch().count() != 0 && now - last_flush < interval) {
-        return;
-    }
-    if (flush_in_flight.exchange(true, std::memory_order_acq_rel)) {
-        return;
-    }
-    pipelines_since_flush = 0;
-    last_flush = now;
-    serialization_thread.QueueWork([this] {
-        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
-                                     CACHE_VERSION);
+    serialization_thread.QueueWork([this, cache_path = std::move(cache_path)] {
+        SerializeVulkanPipelineCache(cache_path, vulkan_pipeline_cache, CACHE_VERSION);
         size_t size = 0;
         vulkan_pipeline_cache.Read(&size, nullptr);
         last_cache_size.store(size, std::memory_order_relaxed);
@@ -1222,6 +1371,575 @@ vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::
 
         return create_pipeline_cache(0, nullptr);
     }
+}
+
+Settings::ShaderPrewarmMode PipelineCache::EffectivePrewarmMode() const noexcept {
+    if (const auto env = VideoCommon::ShaderWarm::EnvPrewarmModeOverride()) {
+        switch (*env) {
+        case 0:
+            return Settings::ShaderPrewarmMode::Off;
+        case 1:
+            return Settings::ShaderPrewarmMode::Background;
+        default:
+            return Settings::ShaderPrewarmMode::BeforeStart;
+        }
+    }
+    return Settings::values.shader_prewarm_mode.GetValue();
+}
+
+VideoCommon::ShaderWarm::WarmStamp PipelineCache::BuildWarmStamp(u64 file_size,
+                                                                 u64 file_hash) const noexcept {
+    u32 flags = 0;
+    if (device.IsExtGraphicsPipelineLibrarySupported()) {
+        flags |= 1u << 0;
+    }
+    if (dynamic_features.has_dynamic_vertex_input) {
+        flags |= 1u << 1;
+    }
+    if (dynamic_features.has_extended_dynamic_state) {
+        flags |= 1u << 2;
+    }
+    if (dynamic_features.has_extended_dynamic_state_2) {
+        flags |= 1u << 3;
+    }
+    if (dynamic_features.has_extended_dynamic_state_3_blend) {
+        flags |= 1u << 4;
+    }
+    if (dynamic_features.has_extended_dynamic_state_3_enables) {
+        flags |= 1u << 5;
+    }
+    if (device.IsExtDescriptorBufferSupported()) {
+        flags |= 1u << 6;
+    }
+    return VideoCommon::ShaderWarm::WarmStamp{
+        .warm_file_size = file_size,
+        .warm_file_hash = file_hash,
+        .driver_id = static_cast<u32>(device.GetDriverID()),
+        .driver_version = device.GetDriverVersion(),
+        .vendor_id = device.GetVendorID(),
+        .device_id = device.GetDeviceID(),
+        .pipeline_cache_version = CACHE_VERSION,
+        .feature_flags = flags,
+    };
+}
+
+void PipelineCache::PrewarmTitleShaders(u64 title_id, std::stop_token stop_loading,
+                                        const VideoCore::DiskResourceLoadCallback& callback,
+                                        bool loaded_driver_cache) {
+    const auto mode = EffectivePrewarmMode();
+    if (mode == Settings::ShaderPrewarmMode::Off) {
+        return;
+    }
+
+    std::filesystem::path warm_file;
+    {
+        std::scoped_lock lk{warm_mutex};
+        warm_file = warm_file_filename;
+    }
+    if (warm_file.empty()) {
+        return;
+    }
+
+    const auto file_info = VideoCommon::ShaderWarm::HashWarmFile(warm_file);
+    if (!file_info) {
+        return;
+    }
+
+    const auto stamp = BuildWarmStamp(file_info->first, file_info->second);
+    const auto done_stamp = VideoCommon::ShaderWarm::ReadWarmDone(warm_file);
+    auto records = VideoCommon::ShaderWarm::ReadWarmRecords(warm_file);
+    if (records.empty()) {
+        return;
+    }
+
+    // Mark every already-recorded warm shader as persisted so live NVN hooks don't duplicate them.
+    {
+        std::scoped_lock lk{warm_mutex};
+        for (const auto& rec : records) {
+            seen_warm_hashes.insert(MakeWarmDedupKey(rec.stage, rec.unique_hash));
+        }
+    }
+
+    if (done_stamp && *done_stamp == stamp && (loaded_driver_cache || !use_vulkan_pipeline_cache)) {
+        LOG_INFO(Render_Vulkan,
+                 "Shader pre-warm ({:016X}): up to date ({} shaders, GPL={})", title_id,
+                 records.size(), device.IsExtGraphicsPipelineLibrarySupported() ? "on" : "off");
+        return;
+    }
+
+    std::unordered_set<u64> prior_progress;
+    if (loaded_driver_cache) {
+        prior_progress = VideoCommon::ShaderWarm::ReadWarmProgress(warm_file, stamp);
+    }
+
+    std::vector<VideoCommon::ShaderWarm::WarmShaderRecord> todo;
+    todo.reserve(records.size());
+    for (auto& rec : records) {
+        const u64 dedup = MakeWarmDedupKey(rec.stage, rec.unique_hash);
+        if (prior_progress.contains(dedup)) {
+            continue;
+        }
+        // Skip compute shaders already loaded in compute_cache.
+        if (rec.IsCompute()) {
+            const ComputePipelineCacheKey ckey{
+                .unique_hash = rec.unique_hash,
+                .shared_memory_size = rec.shared_memory_size,
+                .workgroup_size = rec.workgroup_size,
+            };
+            if (compute_cache.contains(ckey)) {
+                prior_progress.insert(dedup);
+                continue;
+            }
+        }
+        todo.push_back(std::move(rec));
+    }
+
+    if (todo.empty()) {
+        VideoCommon::ShaderWarm::WriteWarmDone(warm_file, stamp);
+        return;
+    }
+
+    if (mode == Settings::ShaderPrewarmMode::Background) {
+        LOG_INFO(Render_Vulkan,
+                 "Shader pre-warm ({:016X}): queuing {} shaders in background (GPL={})", title_id,
+                 todo.size(), device.IsExtGraphicsPipelineLibrarySupported() ? "on" : "off");
+        for (auto& rec : todo) {
+            if (pending_warm_jobs.load(std::memory_order_relaxed) >= MAX_PENDING_LIVE_WARM_JOBS) {
+                break;
+            }
+            pending_warm_jobs.fetch_add(1, std::memory_order_relaxed);
+            warm_workers.QueueWork([this, rec_ = std::move(rec)]() mutable {
+                if (!warm_shutdown.load(std::memory_order_acquire)) {
+                    thread_local ShaderPools pools;
+                    pools.ReleaseContents();
+                    const bool ok = rec_.IsCompute() ? WarmComputeShader(pools, rec_)
+                                                     : WarmGraphicsShader(pools, rec_);
+                    if (ok) {
+                        live_warm_compiled.fetch_add(1, std::memory_order_relaxed);
+                        QueueVulkanPipelineCacheFlush();
+                    } else {
+                        live_warm_failed.fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
+                pending_warm_jobs.fetch_sub(1, std::memory_order_relaxed);
+            });
+        }
+        return;
+    }
+
+    // BeforeStart (Lichii-style): precompile across all pipeline worker threads before start.
+    VideoCommon::ShaderWarm::ClearSkipWarm();
+    const auto warm_start = std::chrono::steady_clock::now();
+    LOG_INFO(Render_Vulkan,
+             "Shader pre-warm ({:016X}): warming {} of {} shaders before start (GPL={})",
+             title_id, todo.size(), records.size(),
+             device.IsExtGraphicsPipelineLibrarySupported() ? "on" : "off");
+
+    struct {
+        std::mutex mutex;
+        size_t total{};
+        size_t done{};
+        size_t succeeded{};
+        size_t failed{};
+        std::unordered_set<u64> completed_hashes;
+        std::chrono::steady_clock::time_point last_callback{};
+    } warm_state;
+    warm_state.total = todo.size();
+    warm_state.completed_hashes = std::move(prior_progress);
+    warm_state.last_callback = std::chrono::steady_clock::now();
+
+    callback(VideoCore::LoadCallbackStage::Build, 0, warm_state.total);
+
+    std::atomic<bool> skipped{false};
+    for (auto& rec : todo) {
+        workers.QueueWork([this, rec_ = std::move(rec), &warm_state, &callback, &stop_loading,
+                           &skipped]() mutable {
+            if (stop_loading.stop_requested() || VideoCommon::ShaderWarm::IsSkipWarmRequested()) {
+                skipped.store(true, std::memory_order_release);
+                return;
+            }
+            thread_local ShaderPools pools;
+            pools.ReleaseContents();
+            const bool ok = rec_.IsCompute() ? WarmComputeShader(pools, rec_)
+                                             : WarmGraphicsShader(pools, rec_);
+            const u64 dedup = MakeWarmDedupKey(rec_.stage, rec_.unique_hash);
+            size_t done{};
+            size_t total{};
+            bool should_notify = false;
+            const auto now = std::chrono::steady_clock::now();
+            {
+                std::scoped_lock lk{warm_state.mutex};
+                if (ok) {
+                    ++warm_state.succeeded;
+                } else {
+                    ++warm_state.failed;
+                }
+                warm_state.completed_hashes.insert(dedup);
+                done = ++warm_state.done;
+                total = warm_state.total;
+                if (done == total ||
+                    now - warm_state.last_callback >= std::chrono::milliseconds{25}) {
+                    warm_state.last_callback = now;
+                    should_notify = true;
+                }
+            }
+            if (should_notify) {
+                callback(VideoCore::LoadCallbackStage::Build, done, total);
+            }
+        });
+    }
+
+    workers.WaitForRequests(stop_loading);
+    const bool was_skipped =
+        skipped.load(std::memory_order_acquire) || stop_loading.stop_requested() ||
+        VideoCommon::ShaderWarm::TakeSkipWarm();
+    callback(VideoCore::LoadCallbackStage::Build, warm_state.done, warm_state.total);
+
+    const auto warm_ms = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - warm_start)
+                             .count();
+    LOG_INFO(Render_Vulkan,
+             "Shader pre-warm ({:016X}): {} built, {} failed in {:.1f} ms{}", title_id,
+             warm_state.succeeded, warm_state.failed, warm_ms,
+             was_skipped ? " (skipped early)" : "");
+
+    if (!was_skipped) {
+        VideoCommon::ShaderWarm::WriteWarmDone(warm_file, stamp);
+    } else if (use_vulkan_pipeline_cache && !warm_state.completed_hashes.empty() &&
+               !vulkan_pipeline_cache_filename.empty()) {
+        // Persist driver pipeline cache before saving resume progress so partial work is kept.
+        SerializeVulkanPipelineCache(vulkan_pipeline_cache_filename, vulkan_pipeline_cache,
+                                     CACHE_VERSION);
+        VideoCommon::ShaderWarm::WriteWarmProgress(warm_file, stamp, warm_state.completed_hashes);
+    }
+}
+
+void PipelineCache::SubmitWarmShader(VideoCommon::ShaderWarm::WarmShaderRecord&& record) {
+    if (warm_shutdown.load(std::memory_order_acquire) ||
+        EffectivePrewarmMode() == Settings::ShaderPrewarmMode::Off) {
+        return;
+    }
+
+    const u64 dedup = MakeWarmDedupKey(record.stage, record.unique_hash);
+    std::filesystem::path warm_file;
+    {
+        std::scoped_lock lk{warm_mutex};
+        if (!seen_warm_hashes.insert(dedup).second) {
+            return;
+        }
+        warm_file = warm_file_filename;
+    }
+
+    if (Settings::values.use_disk_shader_cache.GetValue() && !warm_file.empty()) {
+        serialization_thread.QueueWork([warm_file, rec = record]() {
+            VideoCommon::ShaderWarm::AppendWarmRecord(warm_file, rec);
+        });
+    }
+
+    if (pending_warm_jobs.load(std::memory_order_relaxed) >= MAX_PENDING_LIVE_WARM_JOBS) {
+        return;
+    }
+    pending_warm_jobs.fetch_add(1, std::memory_order_relaxed);
+    warm_workers.QueueWork([this, rec = std::move(record)]() mutable {
+        if (!warm_shutdown.load(std::memory_order_acquire)) {
+            thread_local ShaderPools pools;
+            pools.ReleaseContents();
+            const bool ok = rec.IsCompute() ? WarmComputeShader(pools, rec)
+                                            : WarmGraphicsShader(pools, rec);
+            if (ok) {
+                live_warm_compiled.fetch_add(1, std::memory_order_relaxed);
+                QueueVulkanPipelineCacheFlush();
+            } else {
+                live_warm_failed.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        pending_warm_jobs.fetch_sub(1, std::memory_order_relaxed);
+    });
+}
+
+bool PipelineCache::WarmComputeShader(ShaderPools& pools,
+                                      const VideoCommon::ShaderWarm::WarmShaderRecord& record) try {
+    if (device.HasBrokenCompute()) {
+        return false;
+    }
+    VideoCommon::ShaderWarm::WarmEnvironment env{record};
+    Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, env.StartAddress()};
+    auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+
+    const VkDriverIdKHR driver_id = device.GetDriverID();
+    const bool needs_shared_mem_clamp = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ||
+                                        driver_id == VK_DRIVER_ID_ARM_PROPRIETARY;
+    const u32 max_shared_memory = device.GetMaxComputeSharedMemorySize();
+    if (needs_shared_mem_clamp && program.shared_memory_size > max_shared_memory) {
+        program.shared_memory_size = max_shared_memory;
+    }
+
+    const std::vector<u32> code{EmitSPIRV(profile, program)};
+    vk::ShaderModule spv_module{BuildShader(device, code)};
+
+    DescriptorLayoutBuilder builder{device};
+    builder.Add(program.info, VK_SHADER_STAGE_COMPUTE_BIT);
+    const bool uses_push_descriptor = builder.CanUsePushDescriptor();
+    bool uses_descriptor_buffer =
+        builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
+    vk::DescriptorSetLayout descriptor_set_layout =
+        builder.CreateDescriptorSetLayout(uses_push_descriptor, uses_descriptor_buffer);
+    if (uses_descriptor_buffer) {
+        const auto layout = builder.MakeDescriptorBufferLayout(*descriptor_set_layout);
+        if (!descriptor_buffer_ring.CanAllocate(layout.size)) {
+            uses_descriptor_buffer = false;
+            descriptor_set_layout = builder.CreateDescriptorSetLayout(false);
+        }
+    }
+    vk::PipelineLayout pipeline_layout = builder.CreatePipelineLayout(*descriptor_set_layout);
+
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
+        .pNext = nullptr,
+        .requiredSubgroupSize = GuestWarpSize,
+    };
+    VkPipelineCreateFlags flags{};
+    if (uses_descriptor_buffer) {
+        flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+    }
+    const VkComputePipelineCreateInfo compute_ci{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = flags,
+        .stage{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .pNext = device.IsExtSubgroupSizeControlSupported() ? &subgroup_size_ci : nullptr,
+            .flags = 0,
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = *spv_module,
+            .pName = "main",
+            .pSpecializationInfo = nullptr,
+        },
+        .layout = *pipeline_layout,
+        .basePipelineHandle = VK_NULL_HANDLE,
+        .basePipelineIndex = 0,
+    };
+    auto pipeline = device.GetLogical().CreateComputePipeline(compute_ci, *vulkan_pipeline_cache);
+    return static_cast<bool>(pipeline);
+} catch (const Shader::Exception& e) {
+    LOG_DEBUG(Render_Vulkan, "Shader pre-warm compute {:016x} skipped: {}", record.unique_hash,
+              e.what());
+    return false;
+} catch (const vk::Exception& e) {
+    LOG_DEBUG(Render_Vulkan, "Shader pre-warm compute {:016x} Vulkan skipped: {}",
+              record.unique_hash, e.what());
+    return false;
+}
+
+bool PipelineCache::WarmGraphicsShader(
+    ShaderPools& pools, const VideoCommon::ShaderWarm::WarmShaderRecord& record) try {
+    VideoCommon::ShaderWarm::WarmEnvironment env{record};
+    const u32 cfg_offset = static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader));
+    Shader::Maxwell::Flow::CFG cfg{env, pools.flow_block, cfg_offset, false};
+    auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+
+    if (device.GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+        Shader::Optimization::HasBrokenPattern(program)) {
+        return false;
+    }
+
+    Shader::RuntimeInfo runtime_info{};
+    runtime_info.previous_stage_stores.mask.set();
+    runtime_info.input_topology = Shader::InputTopology::Triangles;
+    runtime_info.alpha_test_func = Shader::CompareFunction::Always;
+    runtime_info.alpha_test_reference = 0.0f;
+    if (record.stage == Shader::Stage::VertexB) {
+        runtime_info.generic_input_types.fill(Shader::AttributeType::Float);
+    } else if (record.stage == Shader::Stage::Fragment && device.IsMoltenVK()) {
+        runtime_info.color_output_types.fill(Shader::AttributeType::Float);
+    }
+
+    ConvertLegacyToGeneric(program, runtime_info);
+    Shader::Backend::Bindings binding{};
+    const std::vector<u32> code{EmitSPIRV(profile, runtime_info, program, binding)};
+    vk::ShaderModule spv_module{BuildShader(device, code)};
+
+    // Without VK_EXT_graphics_pipeline_library, warming ends at SPIR-V module creation.
+    // With GPL, compile independent PRE_RASTERIZATION_SHADERS (VS) or FRAGMENT_SHADER (FS)
+    // libraries directly into vulkan_pipeline_cache so the GPU driver compiles native ISA ahead
+    // of first draw without needing render target or vertex input state.
+    if (!device.IsExtGraphicsPipelineLibrarySupported()) {
+        return static_cast<bool>(spv_module);
+    }
+    if (record.stage != Shader::Stage::VertexB && record.stage != Shader::Stage::Fragment) {
+        return static_cast<bool>(spv_module);
+    }
+
+    const VkShaderStageFlagBits vk_stage = record.stage == Shader::Stage::VertexB
+                                               ? VK_SHADER_STAGE_VERTEX_BIT
+                                               : VK_SHADER_STAGE_FRAGMENT_BIT;
+    DescriptorLayoutBuilder builder{device};
+    builder.Add(program.info, vk_stage);
+    const bool uses_push_descriptor = builder.CanUsePushDescriptor();
+    bool uses_descriptor_buffer =
+        builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
+    vk::DescriptorSetLayout descriptor_set_layout =
+        builder.CreateDescriptorSetLayout(uses_push_descriptor, uses_descriptor_buffer);
+    if (uses_descriptor_buffer) {
+        const auto layout = builder.MakeDescriptorBufferLayout(*descriptor_set_layout);
+        if (!descriptor_buffer_ring.CanAllocate(layout.size)) {
+            uses_descriptor_buffer = false;
+            descriptor_set_layout = builder.CreateDescriptorSetLayout(uses_push_descriptor);
+        }
+    }
+    vk::PipelineLayout pipeline_layout = builder.CreatePipelineLayout(*descriptor_set_layout);
+
+    const auto dynamic_states = BuildWarmDynamicStates(device, dynamic_features);
+    const VkPipelineDynamicStateCreateInfo dynamic_state_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
+        .pDynamicStates = dynamic_states.data(),
+    };
+
+    const VkPipelineShaderStageCreateInfo stage_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .stage = vk_stage,
+        .module = *spv_module,
+        .pName = "main",
+        .pSpecializationInfo = nullptr,
+    };
+
+    VkPipelineCreateFlags flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR;
+    if (uses_descriptor_buffer) {
+        flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+    }
+
+    RenderPassKey rp_key{};
+    rp_key.color_formats.fill(VideoCore::Surface::PixelFormat::Invalid);
+    rp_key.color_formats[0] = VideoCore::Surface::PixelFormat::A8B8G8R8_UNORM;
+    rp_key.depth_format = device.SupportsD24DepthBuffer()
+                              ? VideoCore::Surface::PixelFormat::D24_UNORM_S8_UINT
+                              : VideoCore::Surface::PixelFormat::D32_FLOAT_S8_UINT;
+    rp_key.samples = VK_SAMPLE_COUNT_1_BIT;
+    const VkRenderPass warm_render_pass = render_pass_cache.Get(rp_key);
+
+    if (record.stage == Shader::Stage::VertexB) {
+        const VkGraphicsPipelineLibraryCreateInfoEXT lib_ci{
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+            .pNext = nullptr,
+            .flags = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT,
+        };
+        const u32 num_viewports = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
+        VkPipelineViewportStateCreateInfo viewport_ci{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .viewportCount = num_viewports,
+            .pViewports = nullptr,
+            .scissorCount = num_viewports,
+            .pScissors = nullptr,
+        };
+        VkPipelineRasterizationStateCreateInfo rasterization_ci{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .depthClampEnable = VK_FALSE,
+            .rasterizerDiscardEnable = VK_FALSE,
+            .polygonMode = VK_POLYGON_MODE_FILL,
+            .cullMode = VK_CULL_MODE_NONE,
+            .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+            .depthBiasEnable = VK_FALSE,
+            .depthBiasConstantFactor = 0.0f,
+            .depthBiasClamp = 0.0f,
+            .depthBiasSlopeFactor = 0.0f,
+            .lineWidth = 1.0f,
+        };
+        const VkGraphicsPipelineCreateInfo pipeline_ci{
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .pNext = &lib_ci,
+            .flags = flags,
+            .stageCount = 1,
+            .pStages = &stage_ci,
+            .pVertexInputState = nullptr,
+            .pInputAssemblyState = nullptr,
+            .pTessellationState = nullptr,
+            .pViewportState = &viewport_ci,
+            .pRasterizationState = &rasterization_ci,
+            .pMultisampleState = nullptr,
+            .pDepthStencilState = nullptr,
+            .pColorBlendState = nullptr,
+            .pDynamicState = &dynamic_state_ci,
+            .layout = *pipeline_layout,
+            .renderPass = warm_render_pass,
+            .subpass = 0,
+            .basePipelineHandle = VK_NULL_HANDLE,
+            .basePipelineIndex = 0,
+        };
+        auto lib = device.GetLogical().CreateGraphicsPipeline(pipeline_ci, *vulkan_pipeline_cache);
+        return static_cast<bool>(lib);
+    }
+
+    // Fragment shader GPL library
+    const VkGraphicsPipelineLibraryCreateInfoEXT lib_ci{
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+        .pNext = nullptr,
+        .flags = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+    };
+    const VkPipelineMultisampleStateCreateInfo multisample_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+        .sampleShadingEnable = VK_FALSE,
+        .minSampleShading = 0.0f,
+        .pSampleMask = nullptr,
+        .alphaToCoverageEnable = VK_FALSE,
+        .alphaToOneEnable = VK_FALSE,
+    };
+    const VkPipelineDepthStencilStateCreateInfo depth_stencil_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .depthTestEnable = VK_TRUE,
+        .depthWriteEnable = VK_TRUE,
+        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+        .depthBoundsTestEnable = VK_FALSE,
+        .stencilTestEnable = VK_FALSE,
+        .front = {},
+        .back = {},
+        .minDepthBounds = 0.0f,
+        .maxDepthBounds = 1.0f,
+    };
+    const VkGraphicsPipelineCreateInfo pipeline_ci{
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .pNext = &lib_ci,
+        .flags = flags,
+        .stageCount = 1,
+        .pStages = &stage_ci,
+        .pVertexInputState = nullptr,
+        .pInputAssemblyState = nullptr,
+        .pTessellationState = nullptr,
+        .pViewportState = nullptr,
+        .pRasterizationState = nullptr,
+        .pMultisampleState = &multisample_ci,
+        .pDepthStencilState = &depth_stencil_ci,
+        .pColorBlendState = nullptr,
+        .pDynamicState = &dynamic_state_ci,
+        .layout = *pipeline_layout,
+        .renderPass = warm_render_pass,
+        .subpass = 0,
+        .basePipelineHandle = VK_NULL_HANDLE,
+        .basePipelineIndex = 0,
+    };
+    auto lib = device.GetLogical().CreateGraphicsPipeline(pipeline_ci, *vulkan_pipeline_cache);
+    return static_cast<bool>(lib);
+} catch (const Shader::Exception& e) {
+    LOG_DEBUG(Render_Vulkan, "Shader pre-warm graphics {:016x} skipped: {}", record.unique_hash,
+              e.what());
+    return false;
+} catch (const vk::Exception& e) {
+    LOG_DEBUG(Render_Vulkan, "Shader pre-warm graphics {:016x} Vulkan skipped: {}",
+              record.unique_hash, e.what());
+    return false;
 }
 
 } // namespace Vulkan

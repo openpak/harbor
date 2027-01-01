@@ -19,6 +19,7 @@
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/server_manager.h"
+#include "core/openpak/home_badges.h"
 
 namespace Service::NS {
 
@@ -112,6 +113,7 @@ private:
 };
 
 void LoopProcess(Core::System& system) {
+    OpenPak::HomeBadges::Start(system);
     auto server_manager = std::make_unique<ServerManager>(system);
 
     server_manager->RegisterNamedService("ns:am2", std::make_shared<IServiceGetterInterface>(system, "ns:am2"), 5);

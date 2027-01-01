@@ -63,6 +63,7 @@
 #include "core/memory/cheat_engine.h"
 #include "core/nvn_hle.h"
 #include "core/online_speed_lock.h"
+#include "core/openpak/home_badges.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
 #include "core/stream/lan_streamer.h"
@@ -450,6 +451,7 @@ struct System::Impl {
         stop_event.request_stop();
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
+        OpenPak::HomeBadges::Stop();
         kernel.SuspendEmulation(true);
         nvn_hle.Reset();
         kernel.CloseServices();

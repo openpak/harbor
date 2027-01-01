@@ -29,6 +29,7 @@ public:
     Result GetDynamicRightsInterface(Out<SharedPointer<IDynamicRightsInterface>> out_interface);
     Result GetReadOnlyApplicationControlDataInterface(
         Out<SharedPointer<IReadOnlyApplicationControlDataInterface>> out_interface);
+    void GetReadOnlyApplicationControlDataInterfaceIpc(HLERequestContext& ctx);
     Result GetReadOnlyApplicationRecordInterface(
         Out<SharedPointer<IReadOnlyApplicationRecordInterface>> out_interface);
     Result GetECommerceInterface(Out<SharedPointer<IECommerceInterface>> out_interface);
@@ -38,6 +39,7 @@ public:
     Result GetAccountProxyInterface(Out<SharedPointer<IAccountProxyInterface>> out_interface);
     Result GetApplicationManagerInterface(
         Out<SharedPointer<IApplicationManagerInterface>> out_interface);
+    void GetApplicationManagerInterfaceIpc(HLERequestContext& ctx);
     Result GetDownloadTaskInterface(Out<SharedPointer<IDownloadTaskInterface>> out_interface);
     Result GetContentManagementInterface(
         Out<SharedPointer<IContentManagementInterface>> out_interface);

@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "common/common_types.h"
@@ -55,6 +56,8 @@ public:
         BufferInitialize = 8,
         QueueSubmitCommands = 9,
         CommandBufferBeginRecording = 10,
+        MemoryPoolGetBufferAddress = 11,
+        ProgramSetShaders = 12,
         Count,
     };
 
@@ -102,7 +105,15 @@ private:
         VAddr memory = 0;
         u64 size = 0;
         u32 flags = 0;
+        u64 gpu_address = 0;
         bool registered_gpu_only = false;
+    };
+
+    struct GpuPoolMapping {
+        u64 gpu_start = 0;
+        u64 gpu_end = 0;
+        VAddr cpu_start = 0;
+        VAddr pool_addr = 0;
     };
 
     struct PendingCall {
@@ -118,6 +129,8 @@ private:
         std::array<VAddr, MaxHookSlots> installed_targets{};
         std::unordered_map<VAddr, BuilderState> builders;
         std::unordered_map<VAddr, PoolState> pools;
+        std::vector<GpuPoolMapping> gpu_pools;
+        std::unordered_set<u64> seen_warm_shaders;
     };
 
     static bool IsPrePostSlot(HookSlot slot) noexcept;
@@ -128,6 +141,7 @@ private:
     VAddr InstallHookTarget(Kernel::KProcess* process, HookSlot slot, VAddr real_target);
     void HandlePre(Kernel::KThread* thread, HookSlot slot, std::span<u64, 8> args);
     void HandlePost(Kernel::KThread* thread, HookSlot slot, std::span<u64, 8> args);
+    void HandleProgramSetShaders(Kernel::KProcess* process, u64 count, VAddr stage_data_va);
 
     System& system;
 
@@ -146,6 +160,8 @@ private:
     std::atomic<u64> buffer_init_total{0};
     std::atomic<u64> queue_submit_total{0};
     std::atomic<u64> cmdbuf_begin_total{0};
+    std::atomic<u64> program_set_shaders_total{0};
+    std::atomic<u64> warm_shaders_queued{0};
 };
 
 } // namespace Core

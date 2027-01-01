@@ -13,6 +13,7 @@
 #include "common/scm_rev.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/openpak/home_badges.h"
 #include "core/openpak/session.h"
 #include "harbor_setup/driver_recovery.h"
 #include "harbor_setup/harbor_setup.h"
@@ -1409,6 +1410,37 @@ void MenuActivity::DisplayPane(brls::Box* pane) {
         pane->addView(Note("Draws without the shaders still being built, for fewer stutters, at the cost of "
                            "brief missing effects. Applies at once."));
     }
+
+    // Shader pre-warming: prepares shaders ahead of gameplay for smoother frame pacing.
+    {
+        auto& setting = Settings::values.shader_prewarm_mode;
+        const std::string current = ScopedValue(setting);
+        auto prewarm_label = [](const std::string& val) -> std::string {
+            if (val == "0") {
+                return "Off";
+            }
+            if (val == "1") {
+                return "During loading";
+            }
+            return "Before game start";
+        };
+        Choice next{.title = "Shader pre-warming", .current = current};
+        next.options.emplace_back("0", "Off");
+        next.options.emplace_back("1", "During loading");
+        next.options.emplace_back("2", "Before game start");
+        next.chosen = [this, current](const std::string& id) {
+            if (id == current) {
+                return;
+            }
+            SetScoped(Settings::values.shader_prewarm_mode, id);
+            LOG_INFO(Frontend, "harbor: shader pre-warming {} {}", id,
+                     ScopeTitle() ? "for this game" : "console-wide");
+        };
+        pane->addView(Row("shader-prewarm", mark(setting, "Shader pre-warming"),
+                          prewarm_label(current), [this, next] { OpenChoice(next); }, true, true));
+        pane->addView(Note("Prepares shaders in the background while games load, and warms saved "
+                           "shaders before launch after graphics driver updates for smoother play."));
+    }
     if (restart_needed) {
         pane->addView(Row("display:restart", "Restart now", "", [this] {
             restart_needed = false;
@@ -1715,6 +1747,30 @@ void MenuActivity::HarborPane(brls::Box* pane) {
                          [this](bool on) { host.SetCrashReportConsent(on); }));
     pane->addView(Note("When Harbor crashes it keeps a report with the end of its log, so the fault can be "
                        "found. Turning this off deletes the reports kept so far."));
+    pane->addView(Heading("HOME screen"));
+    auto add_home_toggle = [this, pane](const std::string& key, const std::string& label,
+                                        Settings::Setting<bool>& setting) {
+        pane->addView(Toggle(key, label, setting.GetValue(), [this, &setting](bool on) {
+            setting.SetValue(on);
+            host.SaveConfig();
+            OpenPak::HomeBadges::NotifySettingsChanged();
+        }));
+    };
+    add_home_toggle("home:badges", "Online player badges", Settings::values.openpak_home_badges);
+    add_home_toggle("home:friends", "Highlight games friends are playing",
+                    Settings::values.openpak_home_friends);
+    add_home_toggle("home:title-banner", "Live status in game title",
+                    Settings::values.openpak_home_title_banner);
+    add_home_toggle("home:event-tags", "Live event tags", Settings::values.openpak_home_event_tags);
+    add_home_toggle("home:update-badges", "Game update badges",
+                    Settings::values.openpak_home_update_badges);
+    add_home_toggle("home:supported-marks", "OpenPak supported mark",
+                    Settings::values.openpak_home_supported_marks);
+    add_home_toggle("home:event-toasts", "Live event alerts",
+                    Settings::values.openpak_home_event_toasts);
+    pane->addView(Note("Shows live OpenPak player counts (green normally, blue when a friend is "
+                       "playing), active events, and game update badges right on the HOME screen. "
+                       "Changes apply live without restarting."));
     pane->addView(Heading("About"));
     pane->addView(Info("about:version", "Version", Common::g_build_version));
     pane->addView(Info("about:licence", "Licence", "AGPL-3.0-only"));

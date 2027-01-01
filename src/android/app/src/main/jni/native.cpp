@@ -577,6 +577,7 @@ void EmulationSession::ShutdownEmulation() {
     }
 
     m_is_running = false;
+    m_is_paused = false;
 
     // Unload user input.
     m_system.HIDCore().UnloadInputDevices();
@@ -613,6 +614,7 @@ void EmulationSession::UnPauseEmulation() {
 void EmulationSession::HaltEmulation() {
     std::scoped_lock lock(m_mutex);
     m_is_running = false;
+    m_is_paused = false;
     m_cv.notify_one();
 }
 

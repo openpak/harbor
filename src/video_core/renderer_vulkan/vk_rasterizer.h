@@ -133,6 +133,8 @@ public:
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback) override;
 
+    void SubmitWarmShader(VideoCommon::ShaderWarm::WarmShaderRecord&& record) override;
+
     void InitializeChannel(Tegra::Control::ChannelState& channel) override;
 
     void BindChannel(Tegra::Control::ChannelState& channel) override;

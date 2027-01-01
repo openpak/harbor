@@ -44,3 +44,21 @@ Harbor follows Eden's build system. Start with the General Build Guide (`docs/Bu
 The desktop executable is `harbor`. Android builds come from Gradle in `src/android`, with the `legacy` and
 `mainline` flavors (for example `assembleLegacyRelease`). You need NDK 27 or newer. OpenPak's own code lives in
 `src/core/openpak` and `src/harbor_setup`. Some build targets, file names and assets still carry Eden names.
+
+## Launching games from Android frontends
+
+External Android launchers (such as Cocoon, ES-DE, Daijisho, and Beacon) can open a Switch game
+directly into Harbor by sending an `ACTION_VIEW` intent to `HarborStartActivity` with a `content://`
+URI and `FLAG_GRANT_READ_URI_PERMISSION`:
+
+- **Package:** `org.openpak.harbor` (or `org.openpak.harbor.nightly` for nightly builds)
+- **Activity:** `org.yuzu.yuzu_emu.harbor.HarborStartActivity`
+- **Action:** `android.intent.action.VIEW`
+- **Data:** `content://` URI to an `.nsp`, `.xci`, `.nca`, or `.nro` file (`application/octet-stream`
+  or no MIME type)
+
+`EmulationActivity` remains unexported (`android:exported="false"`). Routing external launches
+through `HarborStartActivity` preserves Harbor's setup wizard, GPU driver verification, game and
+add-on registration, and OpenPak sign-in checks before booting the requested title. Because Harbor
+declares no external storage permission, launchers must pass a `content://` URI rather than a raw
+`file://` path.

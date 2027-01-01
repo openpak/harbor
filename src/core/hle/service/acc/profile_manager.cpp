@@ -83,7 +83,7 @@ void ProfileManager::ReloadForSession(bool home_session_) {
                 LOG_INFO(Service_ACC, "HOME session with no user: the setup creates the first one");
                 return;
             }
-        } else {
+        } else if (!CreateOpenPakUser()) {
             CreateNewUser(UUID::MakeRandom(), "Eden");
             WriteUserSaveFile();
         }

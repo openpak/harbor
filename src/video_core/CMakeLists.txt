@@ -227,6 +227,8 @@ add_library(video_core STATIC
     shader_environment.h
     shader_notify.cpp
     shader_notify.h
+    shader_warm/shader_warm.cpp
+    shader_warm/shader_warm.h
     smaa_area_tex.h
     smaa_search_tex.h
     surface.cpp

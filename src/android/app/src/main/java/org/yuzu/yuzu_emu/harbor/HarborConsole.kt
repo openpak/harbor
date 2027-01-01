@@ -4,6 +4,7 @@
 package org.yuzu.yuzu_emu.harbor
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -22,6 +23,7 @@ import org.yuzu.yuzu_emu.model.Game
 import org.yuzu.yuzu_emu.model.MinimalDocumentFile
 import org.yuzu.yuzu_emu.utils.FileUtil
 import org.yuzu.yuzu_emu.utils.GameHelper
+import org.yuzu.yuzu_emu.utils.GameMetadata
 import org.yuzu.yuzu_emu.utils.GpuDriverHelper
 import org.yuzu.yuzu_emu.features.settings.model.StringSetting
 import java.io.File
@@ -41,9 +43,35 @@ object HarborConsole {
     var active = false
         private set
 
-    /** Registers the library, applies the console preset and starts the HOME menu in place of `from`. */
-    fun boot(from: Activity) {
+    /** External launcher game URI for the current session, or null when booting HOME. */
+    @Volatile
+    var launchGameUri: Uri? = null
+        private set
+
+    /** Display title of the directly launched game, or null when booting HOME. */
+    @Volatile
+    var launchGameTitle: String? = null
+        private set
+
+    /**
+     * Attaches a temporary read grant for a content:// game URI to `target` so the grant survives
+     * the calling activity finishing.
+     */
+    fun attachLaunchUriPermission(target: Intent, uri: Uri?) {
+        if (uri?.scheme == "content") {
+            target.clipData = ClipData.newRawUri("game", uri)
+            target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /**
+     * Registers the library, applies the console preset, connects to OpenPak, and starts either
+     * `launchUri` (when opened from an external Android launcher) or the HOME menu in place of `from`.
+     */
+    fun boot(from: Activity, launchUri: Uri? = null) {
         active = true
+        launchGameUri = launchUri
+        launchGameTitle = null
         HarborSleep.reset()
         HarborNative.setConsoleMode(true)
         HarborNative.setInitialConsoleDarkTheme(
@@ -85,7 +113,36 @@ object HarborConsole {
                 Log.warning("[Harbor] add-on scan failed: ${e.message}")
                 -1
             }
-            // OpenPak before HOME, with its credentials in the Android Keystore.
+
+            // When opened from an external launcher, validate and register the requested game before
+            // spending time connecting to OpenPak.
+            val directGame = if (launchUri != null) {
+                val (resolved, errorRes) = resolveExternalGame(launchUri)
+                if (resolved == null) {
+                    launchGameUri = null
+                    launchGameTitle = null
+                    Log.error("[Harbor] external game launch rejected: $launchUri")
+                    from.runOnUiThread {
+                        if (!from.isFinishing) {
+                            from.startActivity(
+                                HarborStoppedActivity.cannotStart(
+                                    from,
+                                    from.getString(errorRes ?: R.string.harbor_cannot_open_game)
+                                )
+                            )
+                            @Suppress("DEPRECATION")
+                            from.overridePendingTransition(0, 0)
+                            from.finish()
+                        }
+                    }
+                    return@thread
+                }
+                resolved
+            } else {
+                null
+            }
+
+            // OpenPak before HOME or a direct game, with its credentials in the Android Keystore.
             (from as? HarborStartActivity)?.let { start ->
                 start.runOnUiThread { start.showStatus(R.string.harbor_connecting) }
             }
@@ -93,7 +150,7 @@ object HarborConsole {
             // The Harbor menu and the mapped Power button, for this console session.
             HarborNative.initMenu()
             // Keys that are not on this phone are never replaced on their own: the user is told, in
-            // a line on the console's screen once HOME is up.
+            // a line on the console's screen once the console is up.
             val keys = HarborNative.calibrationKeys()
             if (keys == KEYS_NOT_HERE || keys == KEYS_BACKUP_PENDING) {
                 Log.warning("[Harbor] the console's keys are not on this phone ($keys); told the user")
@@ -103,6 +160,30 @@ object HarborConsole {
                     )
                 )
             }
+
+            if (directGame != null) {
+                launchGameTitle = directGame.title
+                Log.info(
+                    "[Harbor] direct game boot: $games titles and $addons add-on files registered, " +
+                        "launching ${directGame.title} (${directGame.programIdHex})"
+                )
+                from.runOnUiThread {
+                    if (from.isFinishing) {
+                        return@runOnUiThread
+                    }
+                    NativeLibrary.setCurrentAppletId(AppletInfo.Application.appletId)
+                    val launchIntent = Intent(from, EmulationActivity::class.java)
+                        .putExtra("game", directGame)
+                        .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    attachLaunchUriPermission(launchIntent, launchUri)
+                    from.startActivity(launchIntent)
+                    @Suppress("DEPRECATION")
+                    from.overridePendingTransition(0, 0)
+                    from.finish()
+                }
+                return@thread
+            }
+
             val qlaunch = NativeLibrary.getAppletLaunchPath(AppletInfo.QLaunch.entryId)
             Log.info("[Harbor] console boot: $games titles and $addons add-on files registered, HOME menu ${if (qlaunch.isEmpty()) "missing" else "present"}")
             from.runOnUiThread {
@@ -123,6 +204,43 @@ object HarborConsole {
                 from.finish()
             }
         }
+    }
+
+    /**
+     * Validates a game URI handed in by an external launcher and registers its filesystem provider
+     * entries (plus any readable sibling add-ons). Returns `(game, null)` on success, or
+     * `(null, errorStringRes)` when the file cannot be read or is not a bootable Switch game.
+     */
+    private fun resolveExternalGame(uri: Uri): Pair<Game?, Int?> {
+        val path = if (uri.scheme == "file") uri.path.orEmpty() else uri.toString()
+        if (path.isEmpty()) {
+            return Pair(null, R.string.harbor_cannot_open_game)
+        }
+        if (uri.scheme == "file" && !File(path).canRead()) {
+            return Pair(null, R.string.harbor_cannot_open_game_file_uri)
+        }
+        runCatching { GameHelper.registerExternalGameContent(uri) }
+            .onFailure { Log.warning("[Harbor] external game content registration warning: ${it.message}") }
+        if (!GameMetadata.getIsValid(path)) {
+            return Pair(null, R.string.harbor_cannot_open_game)
+        }
+        var title = GameMetadata.getTitle(path)
+        if (title.isEmpty()) {
+            title = runCatching { FileUtil.getFilename(uri) }.getOrDefault("")
+        }
+        if (title.isEmpty()) {
+            title = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+        }
+        val programId = GameMetadata.getProgramId(path)
+        val game = Game(
+            title = title,
+            path = path,
+            programId = programId,
+            developer = GameMetadata.getDeveloper(path),
+            version = GameMetadata.getVersion(path, false),
+            isHomebrew = GameMetadata.getIsHomebrew(path)
+        )
+        return Pair(game, null)
     }
 
     /**
@@ -245,9 +363,14 @@ object HarborConsole {
                 exitHarbor(activity)
             }
             else -> {
+                val defaultReason = if (launchGameUri != null) {
+                    R.string.harbor_stop_game_exited
+                } else {
+                    R.string.harbor_stop_root_exited
+                }
                 showStopped(
                     activity,
-                    hostReason.ifEmpty { activity.getString(R.string.harbor_stop_root_exited) }
+                    hostReason.ifEmpty { activity.getString(defaultReason) }
                 )
             }
         }
@@ -261,7 +384,9 @@ object HarborConsole {
         // The console is not running: it no longer says it is alive (a restart or "Start again"
         // connects again).
         thread(name = "HarborEndOpenPak") { HarborNative.stopOpenPak() }
-        activity.startActivity(HarborStoppedActivity.stopped(activity, reason))
+        val stoppedIntent = HarborStoppedActivity.stopped(activity, reason)
+        attachLaunchUriPermission(stoppedIntent, launchGameUri)
+        activity.startActivity(stoppedIntent)
         @Suppress("DEPRECATION")
         activity.overridePendingTransition(0, 0)
         activity.finish()
@@ -271,13 +396,17 @@ object HarborConsole {
     private const val POWER_OFF = 1
     private const val POWER_REBOOT = 2
 
-    /** Boots the console again through the launcher: library scan, OpenPak, HOME. */
+    /** Boots the console again through the launcher: library scan, OpenPak, and HOME or the launched game. */
     fun restartConsole(activity: Activity) {
-        activity.startActivity(
-            Intent(activity, HarborStartActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        )
+        val restartIntent = Intent(activity, HarborStartActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        launchGameUri?.let { uri ->
+            restartIntent.action = Intent.ACTION_VIEW
+            restartIntent.data = uri
+            attachLaunchUriPermission(restartIntent, uri)
+        }
+        activity.startActivity(restartIntent)
         activity.finish()
     }
 
@@ -556,6 +685,8 @@ object HarborConsole {
 
     /** A picked backup: console stopped, the NAND replaced, then its device key's passphrase. */
     fun restoreFrom(activity: EmulationActivity, uri: Uri) {
+        launchGameUri = null
+        launchGameTitle = null
         stopThen(activity) {
             val progress = MaterialAlertDialogBuilder(activity)
                 .setMessage(R.string.harbor_restore_working)
@@ -640,6 +771,8 @@ object HarborConsole {
      * is back.
      */
     internal fun makeNewConsole(activity: EmulationActivity) {
+        launchGameUri = null
+        launchGameTitle = null
         stopThen(activity) {
             thread(name = "HarborNewConsole") {
                 val made = HarborNative.makeNewConsole()

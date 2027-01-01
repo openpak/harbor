@@ -587,6 +587,15 @@ struct Values {
         linkage, true, "use_vulkan_driver_pipeline_cache", Category::RendererAdvanced,
         Specialization::Default};
 
+    SwitchableSetting<ShaderPrewarmMode, true> shader_prewarm_mode{
+        linkage,
+        ShaderPrewarmMode::BeforeStart,
+        "shader_prewarm_mode",
+        Category::RendererAdvanced,
+        Specialization::Default,
+        true,
+        true};
+
     SwitchableSetting<bool> enable_compute_pipelines{linkage, false, "enable_compute_pipelines",
                                                      Category::RendererAdvanced};
 
@@ -937,6 +946,18 @@ struct Values {
     Setting<std::string> network_interface{linkage, std::string(), "network_interface",
                                            Category::Network};
     SwitchableSetting<bool> airplane_mode{linkage, false, "airplane_mode", Category::Network};
+    Setting<bool> openpak_home_badges{linkage, true, "openpak_home_badges", Category::Network};
+    Setting<bool> openpak_home_friends{linkage, true, "openpak_home_friends", Category::Network};
+    Setting<bool> openpak_home_title_banner{linkage, true, "openpak_home_title_banner",
+                                            Category::Network};
+    Setting<bool> openpak_home_event_tags{linkage, true, "openpak_home_event_tags",
+                                          Category::Network};
+    Setting<bool> openpak_home_update_badges{linkage, true, "openpak_home_update_badges",
+                                             Category::Network};
+    Setting<bool> openpak_home_supported_marks{linkage, false, "openpak_home_supported_marks",
+                                               Category::Network};
+    Setting<bool> openpak_home_event_toasts{linkage, true, "openpak_home_event_toasts",
+                                            Category::Network};
 
     // WebService
     Setting<std::string> web_api_url{linkage, "api.ynet-fun.xyz", "web_api_url",

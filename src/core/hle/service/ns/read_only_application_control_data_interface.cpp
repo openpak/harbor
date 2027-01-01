@@ -23,6 +23,7 @@
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/openpak/baas.h"
+#include "core/openpak/home_badges.h"
 #include "core/openpak/platform_titles.h"
 #include "core/file_sys/vfs/vfs.h"
 #include "core/hle/kernel/k_process.h"
@@ -228,8 +229,9 @@ private:
 };
 
 IReadOnlyApplicationControlDataInterface::IReadOnlyApplicationControlDataInterface(
-    Core::System& system_)
-    : ServiceFramework{system_, "IReadOnlyApplicationControlDataInterface"} {
+    Core::System& system_, u64 caller_program_id_)
+    : ServiceFramework{system_, "IReadOnlyApplicationControlDataInterface"},
+      caller_program_id{caller_program_id_} {
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, D<&IReadOnlyApplicationControlDataInterface::GetApplicationControlData>, "GetApplicationControlData"},
@@ -276,13 +278,19 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData(
         std::memset(out_buffer.data(), 0, sizeof(FileSys::RawNACP));
     }
 
+    size_t decorated_icon_size = icon_size;
     if (cached && !cached->icon_raw.empty()) {
         std::memcpy(out_buffer.data() + sizeof(FileSys::RawNACP), cached->icon_raw.data(), icon_size);
     } else {
         LOG_WARNING(Service_NS, "missing icon data for application_id={:016X}", application_id);
     }
 
-    *out_actual_size = static_cast<u32>(total_size);
+    if (IsQlaunchCaller()) {
+        OpenPak::HomeBadges::ApplyDecorations(application_id, out_buffer, sizeof(FileSys::RawNACP),
+                                              decorated_icon_size);
+    }
+
+    *out_actual_size = static_cast<u32>(sizeof(FileSys::RawNACP) + decorated_icon_size);
     R_SUCCEED();
 }
 
@@ -396,6 +404,7 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData2(
     }
 
     const size_t available_icon_bytes = icon_ptr ? icon_ptr->size() : 0;
+    size_t decorated_icon_bytes = available_icon_bytes;
 
     if (icon_area_size > 0) {
         const size_t to_copy = (std::min)(available_icon_bytes, icon_area_size);
@@ -407,9 +416,17 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData2(
         if (to_copy < icon_area_size) {
             std::memset(out_buffer.data() + nacp_size + to_copy, 0, icon_area_size - to_copy);
         }
+
+        if (IsQlaunchCaller() && to_copy == available_icon_bytes) {
+            OpenPak::HomeBadges::ApplyDecorations(application_id, out_buffer, nacp_size,
+                                                  decorated_icon_bytes);
+        }
+    } else if (IsQlaunchCaller()) {
+        size_t zero_icon = 0;
+        OpenPak::HomeBadges::ApplyDecorations(application_id, out_buffer, nacp_size, zero_icon);
     }
 
-    const u32 total_available = static_cast<u32>(nacp_size + available_icon_bytes);
+    const u32 total_available = static_cast<u32>(nacp_size + decorated_icon_bytes);
 
     *out_total_size = (static_cast<u64>(total_available) << 32) | static_cast<u64>(flag1);
     R_SUCCEED();
@@ -572,6 +589,7 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData3(OutB
     }
 
     const size_t available_icon_bytes = icon_ptr ? icon_ptr->size() : 0;
+    size_t decorated_icon_bytes = available_icon_bytes;
 
     if (icon_area_size > 0) {
         const size_t to_copy = (std::min)(available_icon_bytes, icon_area_size);
@@ -581,11 +599,19 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData3(OutB
         if (to_copy < icon_area_size) {
             std::memset(out_buffer.data() + nacp_size + to_copy, 0, icon_area_size - to_copy);
         }
+        if (IsQlaunchCaller() && to_copy == available_icon_bytes) {
+            OpenPak::HomeBadges::ApplyDecorations(application_id, out_buffer, nacp_size,
+                                                  decorated_icon_bytes);
+        }
     } else {
         std::memset(out_buffer.data() + nacp_size, 0, icon_area_size);
+        if (IsQlaunchCaller()) {
+            size_t zero_icon = 0;
+            OpenPak::HomeBadges::ApplyDecorations(application_id, out_buffer, nacp_size, zero_icon);
+        }
     }
 
-    const u32 actual_total_size = static_cast<u32>(nacp_size + available_icon_bytes);
+    const u32 actual_total_size = static_cast<u32>(nacp_size + decorated_icon_bytes);
 
     // Out 1: always 0x10001 (likely presents flags: Bit0=Icon, Bit16=NACP)
     // Out 2: reflects flag1 application (0 if flag1=0, 0x10001 if flag1=1)

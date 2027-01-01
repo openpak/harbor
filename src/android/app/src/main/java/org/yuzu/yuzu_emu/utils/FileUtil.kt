@@ -157,8 +157,21 @@ object FileUtil {
             val mUri = Uri.parse(path)
             val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             c = context.contentResolver.query(mUri, columns, null, null, null)
-            return c!!.count > 0
+            if (c != null && c.count > 0) {
+                return true
+            }
+            if (mUri.scheme == "content") {
+                return context.contentResolver.openAssetFileDescriptor(mUri, "r")?.use { true } ?: false
+            }
+            return false
         } catch (e: Exception) {
+            try {
+                val mUri = Uri.parse(path)
+                if (mUri.scheme == "content") {
+                    return context.contentResolver.openAssetFileDescriptor(mUri, "r")?.use { true } ?: false
+                }
+            } catch (_: Exception) {
+            }
             if (!suppressLog) {
                 Log.info("[FileUtil] Cannot find file from given path, error: " + e.message)
             }
@@ -225,9 +238,10 @@ object FileUtil {
         try {
             val mUri = Uri.parse(path)
             c = resolver.query(mUri, columns, null, null, null)
-            c!!.moveToNext()
-            val mimeType = c.getString(0)
-            isDirectory = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+            if (c != null && c.moveToNext() && c.columnCount > 0) {
+                val mimeType = c.getString(0)
+                isDirectory = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+            }
         } catch (e: Exception) {
             Log.error("[FileUtil]: Cannot list files, error: " + e.message)
         } finally {
@@ -256,12 +270,16 @@ object FileUtil {
         var c: Cursor? = null
         try {
             c = resolver.query(uri, columns, null, null, null)
-            c!!.moveToNext()
-            filename = c.getString(0)
+            if (c != null && c.moveToNext() && c.columnCount > 0) {
+                filename = c.getString(0) ?: ""
+            }
         } catch (e: Exception) {
-            Log.error("[FileUtil]: Cannot get file size, error: " + e.message)
+            Log.error("[FileUtil]: Cannot get file name, error: " + e.message)
         } finally {
             closeQuietly(c)
+        }
+        if (filename.isEmpty()) {
+            filename = uri.lastPathSegment?.substringAfterLast('/') ?: ""
         }
         return filename
     }
@@ -291,8 +309,14 @@ object FileUtil {
         try {
             val mUri = path.toUri()
             c = resolver.query(mUri, columns, null, null, null)
-            c!!.moveToNext()
-            size = c.getLong(0)
+            if (c != null && c.moveToNext() && c.columnCount > 0 && !c.isNull(0)) {
+                size = c.getLong(0)
+            }
+            if (size <= 0L && mUri.scheme == "content") {
+                size = resolver.openFileDescriptor(mUri, "r")?.use {
+                    if (it.statSize >= 0L) it.statSize else 0L
+                } ?: 0L
+            }
         } catch (e: Exception) {
             Log.error("[FileUtil]: Cannot get file size, error: " + e.message)
         } finally {

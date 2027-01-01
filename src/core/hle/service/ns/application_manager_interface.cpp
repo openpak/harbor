@@ -23,6 +23,7 @@
 #include "core/hle/service/ns/content_management_interface.h"
 #include "core/hle/service/ns/read_only_application_control_data_interface.h"
 #include "core/hle/service/ns/virtual_game_cards.h"
+#include "core/openpak/home_badges.h"
 #include "core/file_sys/patch_manager.h"
 #include "frontend_common/firmware_manager.h"
 #include "core/launch_timestamp_cache.h"
@@ -355,7 +356,8 @@ u32 FindInstalledApplicationVersion(Core::System& system, u64 application_id) {
     return content.GetEntryVersion(application_id).value_or(0);
 }
 
-IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_)
+IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_,
+                                                           u64 caller_program_id_)
     : ServiceFramework{system_, "IApplicationManagerInterface"},
       service_context{system, "IApplicationManagerInterface"},
       record_update_system_event{service_context}, sd_card_mount_status_event{service_context},
@@ -366,7 +368,7 @@ IApplicationManagerInterface::IApplicationManagerInterface(Core::System& system_
       application_shell_event{service_context}, unknown518_event{service_context},
       unknown1508_event{service_context}, async_completed_event{service_context},
       unknown4008_event{service_context}, vgc_notification_event{service_context},
-      present_event{service_context} {
+      present_event{service_context}, caller_program_id{caller_program_id_} {
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, D<&IApplicationManagerInterface::ListApplicationRecord>, "ListApplicationRecord"},
@@ -913,8 +915,9 @@ Result IApplicationManagerInterface::GetApplicationControlData(
     OutBuffer<BufferAttr_HipcMapAlias> out_buffer, Out<u32> out_actual_size,
     ApplicationControlSource application_control_source, u64 application_id) {
     LOG_DEBUG(Service_NS, "called");
-    R_RETURN(IReadOnlyApplicationControlDataInterface(system).GetApplicationControlData(
-        out_buffer, out_actual_size, application_control_source, application_id));
+    R_RETURN(IReadOnlyApplicationControlDataInterface(system, caller_program_id)
+                 .GetApplicationControlData(out_buffer, out_actual_size, application_control_source,
+                                            application_id));
 }
 
 Result IApplicationManagerInterface::GetApplicationDesiredLanguage(
@@ -1139,12 +1142,16 @@ Result IApplicationManagerInterface::GetApplicationViewDeprecated(
     InArray<u64, BufferAttr_HipcMapAlias> application_ids) {
     const auto size = (std::min)(out_application_views.size(), application_ids.size());
     LOG_WARNING(Service_NS, "(STUBBED) called, size={}", application_ids.size());
+    const bool is_qlaunch = caller_program_id == 0x0100000000001000ULL;
 
     for (size_t i = 0; i < size; i++) {
         ApplicationViewV19 view{};
         view.application_id = application_ids[i];
         view.version = GetInstalledApplicationVersion(system, application_ids[i]);
         view.flags = 0x401f17;
+        if (is_qlaunch) {
+            view.download_progress.unk_x18 = OpenPak::HomeBadges::GetGeneration(application_ids[i]);
+        }
 
         out_application_views[i] = view;
     }
@@ -1156,8 +1163,13 @@ Result IApplicationManagerInterface::GetApplicationViewWithPromotionInfo(
     OutBuffer<BufferAttr_HipcMapAlias> out_buffer,
     Out<u32> out_count,
     InArray<u64, BufferAttr_HipcMapAlias> application_ids) {
+    static_assert(offsetof(ApplicationViewV20, download_progress) +
+                          offsetof(ApplicationDownloadState, unk_x18) ==
+                      0x50,
+                  "qlaunch FW20+ icon generation byte must sit at +0x50");
     const auto requested = application_ids.size();
     LOG_WARNING(Service_NS, "called, size={}", requested);
+    const bool is_qlaunch = caller_program_id == 0x0100000000001000ULL;
 
     const auto fw_pair = FirmwareManager::GetFirmwareVersion(system);
     const bool is_fw20 = fw_pair.first.major >= 20;
@@ -1176,6 +1188,10 @@ Result IApplicationManagerInterface::GetApplicationViewWithPromotionInfo(
         data.view.flags = 0x401f17;
         data.view.download_state = {};
         data.view.download_progress = {};
+        if (is_qlaunch) {
+            data.view.download_progress.unk_x18 =
+                OpenPak::HomeBadges::GetGeneration(application_ids[i]);
+        }
         data.promotion = {};
 
         const size_t written = WriteApplicationViewWithPromotion(dst, out_buffer.size() - (dst - out_buffer.data()), data, is_fw20);
@@ -1194,6 +1210,7 @@ Result IApplicationManagerInterface::GetApplicationView(
     InArray<u64, BufferAttr_HipcMapAlias> application_ids) {
     const auto size = (std::min)(out_application_views.size(), application_ids.size());
     LOG_WARNING(Service_NS, "(STUBBED) called, size={}", application_ids.size());
+    const bool is_qlaunch = caller_program_id == 0x0100000000001000ULL;
 
     for (size_t i = 0; i < size; i++) {
         ApplicationViewV20 view{};
@@ -1201,6 +1218,9 @@ Result IApplicationManagerInterface::GetApplicationView(
         view.version = GetInstalledApplicationVersion(system, application_ids[i]);
         view.unk = 0;
         view.flags = 0x401f17;
+        if (is_qlaunch) {
+            view.download_progress.unk_x18 = OpenPak::HomeBadges::GetGeneration(application_ids[i]);
+        }
 
         out_application_views[i] = view;
     }

@@ -12,7 +12,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <type_traits>
+#include <unordered_set>
 #include "common/container/unordered_map.h"
 #include <vector>
 
@@ -44,6 +46,11 @@ struct Program;
 namespace VideoCore {
 class ShaderNotify;
 }
+
+namespace VideoCommon::ShaderWarm {
+struct WarmShaderRecord;
+struct WarmStamp;
+} // namespace VideoCommon::ShaderWarm
 
 namespace Vulkan {
 
@@ -119,6 +126,10 @@ public:
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback);
 
+    /// Enqueue a shader program discovered at NVN load time for non-blocking background warming
+    /// (GPL stage library / compute pipeline into `vulkan_pipeline_cache`) and warm-file logging.
+    void SubmitWarmShader(VideoCommon::ShaderWarm::WarmShaderRecord&& record);
+
 private:
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipelineSlowPath();
 
@@ -148,6 +159,21 @@ private:
 
     void QueueVulkanPipelineCacheFlush();
 
+    [[nodiscard]] Settings::ShaderPrewarmMode EffectivePrewarmMode() const noexcept;
+
+    [[nodiscard]] VideoCommon::ShaderWarm::WarmStamp BuildWarmStamp(u64 file_size,
+                                                                    u64 file_hash) const noexcept;
+
+    void PrewarmTitleShaders(u64 title_id, std::stop_token stop_loading,
+                             const VideoCore::DiskResourceLoadCallback& callback,
+                             bool loaded_driver_cache);
+
+    bool WarmComputeShader(ShaderPools& pools,
+                           const VideoCommon::ShaderWarm::WarmShaderRecord& record);
+
+    bool WarmGraphicsShader(ShaderPools& pools,
+                            const VideoCommon::ShaderWarm::WarmShaderRecord& record);
+
     const Device& device;
     Scheduler& scheduler;
     DescriptorPool& descriptor_pool;
@@ -173,13 +199,23 @@ private:
     std::filesystem::path pipeline_cache_filename;
 
     std::filesystem::path vulkan_pipeline_cache_filename;
+    std::filesystem::path warm_file_filename;
     vk::PipelineCache vulkan_pipeline_cache;
+    std::mutex flush_mutex;
     size_t pipelines_since_flush{};
     std::chrono::steady_clock::time_point last_flush{};
     std::atomic<size_t> last_cache_size{};
     std::atomic_bool flush_in_flight{};
 
+    mutable std::mutex warm_mutex;
+    std::unordered_set<u64> seen_warm_hashes;
+    std::atomic<size_t> pending_warm_jobs{};
+    std::atomic<u64> live_warm_compiled{};
+    std::atomic<u64> live_warm_failed{};
+    std::atomic<bool> warm_shutdown{false};
+
     Common::ThreadWorker workers;
+    Common::ThreadWorker warm_workers;
     Common::ThreadWorker serialization_thread;
     DynamicFeatures dynamic_features;
 };

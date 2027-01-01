@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 OpenPak Harbor
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -17,6 +18,9 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "core/nvn_hle.h"
+#include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_base.h"
+#include "video_core/shader_warm/shader_warm.h"
 
 namespace Core {
 
@@ -173,6 +177,7 @@ bool NvnHle::IsPrePostSlot(HookSlot slot) noexcept {
     case HookSlot::BootstrapLoader:
     case HookSlot::DeviceGetProcAddress:
     case HookSlot::MemoryPoolInitialize:
+    case HookSlot::MemoryPoolGetBufferAddress:
         return true;
     default:
         return false;
@@ -197,6 +202,12 @@ std::optional<NvnHle::HookSlot> NvnHle::MatchProcName(std::string_view name) noe
     }
     if (name == "nvnMemoryPoolFinalize") {
         return HookSlot::MemoryPoolFinalize;
+    }
+    if (name == "nvnMemoryPoolGetBufferAddress") {
+        return HookSlot::MemoryPoolGetBufferAddress;
+    }
+    if (name == "nvnProgramSetShaders") {
+        return HookSlot::ProgramSetShaders;
     }
     if (IsVerboseLogging()) {
         if (name == "nvnTextureInitialize") {
@@ -269,12 +280,13 @@ void NvnHle::Reset() {
         LOG_INFO(Core,
                  "[NVN_HLE] Summary: lookups={}, hooked={}, pools={} (gpu_only={}, {:.1f} MiB, "
                  "finalized={}), tex_init={}, buf_init={}, queue_submits={}, cmdbuf_begins={}, "
-                 "mprotect_skipped={}",
+                 "prog_set_shaders={}, warm_queued={}, mprotect_skipped={}",
                  proc_lookups.load(), hooked_procs.load(), pool_init_total.load(),
                  pool_init_gpu_only.load(),
                  static_cast<double>(pool_gpu_only_bytes.load()) / (1024.0 * 1024.0),
                  pool_finalize_total.load(), texture_init_total.load(), buffer_init_total.load(),
-                 queue_submit_total.load(), cmdbuf_begin_total.load(), skipped);
+                 queue_submit_total.load(), cmdbuf_begin_total.load(),
+                 program_set_shaders_total.load(), warm_shaders_queued.load(), skipped);
     }
 
     proc_lookups.store(0);
@@ -287,6 +299,8 @@ void NvnHle::Reset() {
     buffer_init_total.store(0);
     queue_submit_total.store(0);
     cmdbuf_begin_total.store(0);
+    program_set_shaders_total.store(0);
+    warm_shaders_queued.store(0);
 }
 
 bool NvnHle::TryPatchNso(Kernel::KProcess* process, Kernel::CodeSet& codeset, u32& image_size,
@@ -374,6 +388,8 @@ bool NvnHle::TryPatchNso(Kernel::KProcess* process, Kernel::CodeSet& codeset, u3
         st.installed_targets[static_cast<u32>(HookSlot::BootstrapLoader)] = real_bootstrap_va;
         st.builders.clear();
         st.pools.clear();
+        st.gpu_pools.clear();
+        st.seen_warm_shaders.clear();
     }
 
     LOG_INFO(Core,
@@ -519,16 +535,36 @@ void NvnHle::HandlePre(Kernel::KThread* thread, HookSlot slot, std::span<u64, 8>
         bool found = false;
         {
             std::scoped_lock lk{mutex};
-            auto& pools = process_states[process].pools;
+            auto& st = process_states[process];
+            auto& pools = st.pools;
             if (auto it = pools.find(pool_addr); it != pools.end()) {
                 state = it->second;
                 pools.erase(it);
                 found = true;
             }
+            std::erase_if(st.gpu_pools,
+                          [pool_addr](const GpuPoolMapping& m) { return m.pool_addr == pool_addr; });
         }
         if (found && state.registered_gpu_only) {
             process->GetMemory().UnregisterGpuOnlyRange(state.memory, state.size);
         }
+        break;
+    }
+    case HookSlot::MemoryPoolGetBufferAddress: {
+        std::scoped_lock lk{mutex};
+        pending_calls[thread].push_back(PendingCall{
+            .slot = slot,
+            .arg0 = args[0],
+            .arg1 = 0,
+            .lookup_name = {},
+        });
+        break;
+    }
+    case HookSlot::ProgramSetShaders: {
+        if (!process) {
+            return;
+        }
+        HandleProgramSetShaders(process, args[1], args[2]);
         break;
     }
     case HookSlot::TextureInitialize:
@@ -652,8 +688,199 @@ void NvnHle::HandlePost(Kernel::KThread* thread, HookSlot slot, std::span<u64, 8
         }
         break;
     }
+    case HookSlot::MemoryPoolGetBufferAddress: {
+        if (!process) {
+            return;
+        }
+        const u64 gpu_addr = args[0];
+        const VAddr pool_addr = call.arg0;
+        if (gpu_addr == 0 || pool_addr == 0) {
+            return;
+        }
+        std::scoped_lock lk{mutex};
+        auto& st = process_states[process];
+        auto it = st.pools.find(pool_addr);
+        if (it == st.pools.end() || it->second.memory == 0 || it->second.size == 0) {
+            return;
+        }
+        it->second.gpu_address = gpu_addr;
+        const u64 gpu_end = gpu_addr + it->second.size;
+        if (gpu_end < gpu_addr) {
+            return;
+        }
+        auto existing = std::ranges::find_if(
+            st.gpu_pools, [pool_addr](const GpuPoolMapping& m) { return m.pool_addr == pool_addr; });
+        const GpuPoolMapping mapping{
+            .gpu_start = gpu_addr,
+            .gpu_end = gpu_end,
+            .cpu_start = it->second.memory,
+            .pool_addr = pool_addr,
+        };
+        if (existing != st.gpu_pools.end()) {
+            *existing = mapping;
+        } else {
+            st.gpu_pools.push_back(mapping);
+        }
+        break;
+    }
     default:
         break;
+    }
+}
+
+void NvnHle::HandleProgramSetShaders(Kernel::KProcess* process, u64 count, VAddr stage_data_va) {
+    program_set_shaders_total.fetch_add(1, std::memory_order_relaxed);
+
+    const auto env_override = VideoCommon::ShaderWarm::EnvPrewarmModeOverride();
+    const bool prewarm_enabled =
+        env_override ? (*env_override != 0)
+                     : (Settings::values.shader_prewarm_mode.GetValue() !=
+                        Settings::ShaderPrewarmMode::Off);
+    if (!prewarm_enabled || count == 0 || count > 8 || stage_data_va == 0 || !system.IsPoweredOn()) {
+        return;
+    }
+
+    auto* const rasterizer = system.Renderer().ReadRasterizer();
+    if (!rasterizer) {
+        return;
+    }
+
+    struct NvnShaderData {
+        u64 gpu_data;
+        u64 control_va;
+    };
+    static_assert(sizeof(NvnShaderData) == 16);
+
+    auto& mem = process->GetMemory();
+    const size_t array_bytes = static_cast<size_t>(count) * sizeof(NvnShaderData);
+    if (!mem.IsValidVirtualAddressRange(stage_data_va, array_bytes)) {
+        return;
+    }
+
+    std::array<NvnShaderData, 8> entries{};
+    mem.ReadBlockUnsafe(stage_data_va, entries.data(), array_bytes);
+
+    constexpr u64 SELF_BRANCH_A = 0xE2400FFFFF87000FULL;
+    constexpr u64 SELF_BRANCH_B = 0xE2400FFFFF07000FULL;
+    constexpr size_t CHUNK_BYTES = 0x1000;
+    constexpr size_t MAX_SCAN_BYTES = 0x40000; // 256 KiB cap when control length is absent
+
+    std::vector<u8> control_buf;
+    std::vector<u8> code_buf;
+
+    for (u64 i = 0; i < count; ++i) {
+        const u64 gpu_data = entries[i].gpu_data;
+        const VAddr control_va = entries[i].control_va;
+        if (gpu_data == 0) {
+            continue;
+        }
+
+        VAddr code_cpu_va = 0;
+        size_t max_pool_avail = 0;
+        {
+            std::scoped_lock lk{mutex};
+            const auto it = process_states.find(process);
+            if (it == process_states.end()) {
+                return;
+            }
+            for (const auto& m : it->second.gpu_pools) {
+                if (gpu_data >= m.gpu_start && gpu_data < m.gpu_end) {
+                    const u64 delta = gpu_data - m.gpu_start;
+                    code_cpu_va = m.cpu_start + delta;
+                    max_pool_avail = static_cast<size_t>(
+                        std::min<u64>(m.gpu_end - gpu_data,
+                                      VideoCommon::ShaderWarm::MaxWarmShaderBytes));
+                    break;
+                }
+            }
+        }
+        if (code_cpu_va == 0 || max_pool_avail < 64) {
+            continue;
+        }
+
+        control_buf.clear();
+        size_t hint_code_len = 0;
+        if (control_va != 0 &&
+            mem.IsValidVirtualAddressRange(control_va, VideoCommon::ShaderWarm::NvnControlMinSize)) {
+            const size_t ctl_size =
+                mem.IsValidVirtualAddressRange(control_va,
+                                               VideoCommon::ShaderWarm::NvnControlStandardSize)
+                    ? VideoCommon::ShaderWarm::NvnControlStandardSize
+                    : VideoCommon::ShaderWarm::NvnControlMinSize;
+            control_buf.resize(ctl_size);
+            mem.ReadBlockUnsafe(control_va, control_buf.data(), ctl_size);
+
+            u32 ctl_magic = 0;
+            u32 ctl_ver = 0;
+            u32 ctl_code_len = 0;
+            std::memcpy(&ctl_magic, control_buf.data(), sizeof(ctl_magic));
+            std::memcpy(&ctl_ver, control_buf.data() + 4, sizeof(ctl_ver));
+            std::memcpy(&ctl_code_len,
+                        control_buf.data() + VideoCommon::ShaderWarm::NvnControlOffsetCodeLength,
+                        sizeof(ctl_code_len));
+            if (ctl_magic == VideoCommon::ShaderWarm::NvnControlMagic &&
+                ctl_ver == VideoCommon::ShaderWarm::NvnControlVersionNx1 && ctl_code_len >= 64 &&
+                ctl_code_len <= VideoCommon::ShaderWarm::MaxWarmShaderBytes) {
+                hint_code_len = std::min<size_t>(
+                    max_pool_avail,
+                    static_cast<size_t>(ctl_code_len) + VideoCommon::ShaderWarm::NvnCodeHeaderSize);
+            }
+        }
+
+        code_buf.clear();
+        if (hint_code_len != 0) {
+            if (!mem.IsValidVirtualAddressRange(code_cpu_va, hint_code_len)) {
+                continue;
+            }
+            code_buf.resize(hint_code_len);
+            mem.ReadBlockUnsafe(code_cpu_va, code_buf.data(), hint_code_len);
+        } else {
+            const size_t scan_limit = std::min(max_pool_avail, MAX_SCAN_BYTES);
+            size_t read_total = 0;
+            bool found_end = false;
+            while (read_total < scan_limit && !found_end) {
+                const size_t step = std::min(CHUNK_BYTES, scan_limit - read_total);
+                if (!mem.IsValidVirtualAddressRange(code_cpu_va + read_total, step)) {
+                    break;
+                }
+                const size_t prev_size = code_buf.size();
+                code_buf.resize(prev_size + step);
+                mem.ReadBlockUnsafe(code_cpu_va + read_total, code_buf.data() + prev_size, step);
+                for (size_t off = prev_size; off + sizeof(u64) <= code_buf.size();
+                     off += sizeof(u64)) {
+                    u64 inst = 0;
+                    std::memcpy(&inst, code_buf.data() + off, sizeof(inst));
+                    if (inst == SELF_BRANCH_A || inst == SELF_BRANCH_B) {
+                        code_buf.resize(off + sizeof(u64));
+                        found_end = true;
+                        break;
+                    }
+                }
+                read_total += step;
+            }
+        }
+
+        auto parsed = VideoCommon::ShaderWarm::ParseNvnShaderData(code_buf, control_buf);
+        if (!parsed) {
+            continue;
+        }
+
+        const u64 dedup_key =
+            parsed->unique_hash ^ (static_cast<u64>(parsed->stage) * 0x9e3779b97f4a7c15ULL);
+        bool is_new = false;
+        {
+            std::scoped_lock lk{mutex};
+            auto it = process_states.find(process);
+            if (it != process_states.end()) {
+                is_new = it->second.seen_warm_shaders.insert(dedup_key).second;
+            }
+        }
+        if (!is_new) {
+            continue;
+        }
+
+        warm_shaders_queued.fetch_add(1, std::memory_order_relaxed);
+        rasterizer->SubmitWarmShader(std::move(*parsed));
     }
 }
 

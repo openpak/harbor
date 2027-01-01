@@ -39,6 +39,7 @@
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/shader_warm/shader_warm.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_cache.h"
 #include "video_core/texture_cache/texture_cache_base.h"
@@ -1022,6 +1023,10 @@ std::optional<FramebufferTextureInfo> RasterizerVulkan::AccelerateDisplay(
 void RasterizerVulkan::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                          const VideoCore::DiskResourceLoadCallback& callback) {
     pipeline_cache.LoadDiskResources(title_id, stop_loading, callback);
+}
+
+void RasterizerVulkan::SubmitWarmShader(VideoCommon::ShaderWarm::WarmShaderRecord&& record) {
+    pipeline_cache.SubmitWarmShader(std::move(record));
 }
 
 void RasterizerVulkan::FlushWork() {

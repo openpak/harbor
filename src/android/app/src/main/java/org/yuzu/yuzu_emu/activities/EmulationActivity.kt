@@ -153,6 +153,7 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
 
         super.onCreate(savedInstanceState)
         liveScreens++
+        activeInstance = this
 
         NativeConfig.reloadGlobalConfig()
 
@@ -326,6 +327,9 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
             return
         }
         liveScreens--
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         mainHandler.removeCallbacks(romSwapStopTimeoutRunnable)
         super.onDestroy()
         inputManager.unregisterInputDeviceListener(this)
@@ -1175,6 +1179,10 @@ class EmulationActivity : AppCompatActivity(), SensorEventListener, InputManager
         /** The emulation screen while it is resumed (HarborKeyService hands it controller keys). */
         @Volatile
         var foreground: EmulationActivity? = null
+
+        /** The live emulation screen while created, even when paused in the background. */
+        @Volatile
+        var activeInstance: EmulationActivity? = null
         @Volatile
         private var processHasEmulationSession = false
         @Volatile
