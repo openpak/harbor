@@ -140,30 +140,47 @@ DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 # paths can load ABI-mismatched plugins and crash at startup.
 unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
 
-# Steam sets LD_LIBRARY_PATH to Steam Runtime / ubuntu12_* directories for non-Steam
-# shortcuts, which outrank DT_RUNPATH ($ORIGIN/../lib) and can shadow Harbor's
-# bundled libraries. Strip Steam library paths unless explicitly kept.
-if [ -z "${HARBOR_KEEP_LD_LIBRARY_PATH:-}" ] && [ -n "${LD_LIBRARY_PATH:-}" ]; then
-  cleaned=""
-  old_ifs=$IFS
-  set -f
-  IFS=:
-  for entry in $LD_LIBRARY_PATH; do
-    case "$entry" in
-      ""|*/.steam/*|*/Steam/ubuntu12_*|*/steam-runtime*|*/SteamLinuxRuntime*|*/pressure-vessel/*)
-        continue
-        ;;
-      *)
-        cleaned="${cleaned:+$cleaned:}$entry"
-        ;;
-    esac
-  done
-  IFS=$old_ifs
-  set +f
-  if [ -n "$cleaned" ]; then
-    export LD_LIBRARY_PATH="$cleaned"
-  else
-    unset LD_LIBRARY_PATH
+# Steam's scout/runtime wrapper injects Steam Runtime dirs and host ldconfig dirs
+# (/usr/lib, /usr/lib32, /usr/lib64) into LD_LIBRARY_PATH while saving the original
+# value in SYSTEM_LD_LIBRARY_PATH. Because LD_LIBRARY_PATH outranks DT_RUNPATH
+# ($ORIGIN/../lib), any Steam or standard host library dir left in LD_LIBRARY_PATH
+# can shadow Harbor's bundled Qt6/FFmpeg/Boost/OpenSSL libraries. Restore
+# SYSTEM_LD_LIBRARY_PATH when launched under Steam, and strip Steam + standard host
+# library paths unless explicitly kept.
+if [ -z "${HARBOR_KEEP_LD_LIBRARY_PATH:-}" ]; then
+  if [ -n "${STEAM_RUNTIME:-}" ] && [ "${SYSTEM_LD_LIBRARY_PATH+set}" = "set" ]; then
+    if [ -n "$SYSTEM_LD_LIBRARY_PATH" ]; then
+      export LD_LIBRARY_PATH="$SYSTEM_LD_LIBRARY_PATH"
+    else
+      unset LD_LIBRARY_PATH
+    fi
+  fi
+  if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    cleaned=""
+    old_ifs=$IFS
+    set -f
+    IFS=:
+    for entry in $LD_LIBRARY_PATH; do
+      case "$entry" in
+        ""|*/.steam/*|*/Steam/ubuntu12_*|*/steam-runtime*|*/SteamLinuxRuntime*|*/pressure-vessel/*|\
+        /lib|/lib/|/lib32|/lib32/|/lib64|/lib64/|\
+        /usr/lib|/usr/lib/|/usr/lib32|/usr/lib32/|/usr/lib64|/usr/lib64/|\
+        /usr/lib/libfakeroot|/usr/lib/libfakeroot/|\
+        /lib/*-linux-gnu|/lib/*-linux-gnu/|/usr/lib/*-linux-gnu|/usr/lib/*-linux-gnu/)
+          continue
+          ;;
+        *)
+          cleaned="${cleaned:+$cleaned:}$entry"
+          ;;
+      esac
+    done
+    IFS=$old_ifs
+    set +f
+    if [ -n "$cleaned" ]; then
+      export LD_LIBRARY_PATH="$cleaned"
+    else
+      unset LD_LIBRARY_PATH
+    fi
   fi
 fi
 
