@@ -135,6 +135,38 @@ cat > "$STAGING/harbor" <<'WRAPPER'
 #!/usr/bin/env sh
 set -eu
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+
+# Harbor ships its own Qt6 plugins via usr/bin/qt.conf; host or Steam Qt plugin
+# paths can load ABI-mismatched plugins and crash at startup.
+unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH
+
+# Steam sets LD_LIBRARY_PATH to Steam Runtime / ubuntu12_* directories for non-Steam
+# shortcuts, which outrank DT_RUNPATH ($ORIGIN/../lib) and can shadow Harbor's
+# bundled libraries. Strip Steam library paths unless explicitly kept.
+if [ -z "${HARBOR_KEEP_LD_LIBRARY_PATH:-}" ] && [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  cleaned=""
+  old_ifs=$IFS
+  set -f
+  IFS=:
+  for entry in $LD_LIBRARY_PATH; do
+    case "$entry" in
+      ""|*/.steam/*|*/Steam/ubuntu12_*|*/steam-runtime*|*/SteamLinuxRuntime*|*/pressure-vessel/*)
+        continue
+        ;;
+      *)
+        cleaned="${cleaned:+$cleaned:}$entry"
+        ;;
+    esac
+  done
+  IFS=$old_ifs
+  set +f
+  if [ -n "$cleaned" ]; then
+    export LD_LIBRARY_PATH="$cleaned"
+  else
+    unset LD_LIBRARY_PATH
+  fi
+fi
+
 exec "$DIR/usr/bin/harbor" "$@"
 WRAPPER
 chmod 0755 "$STAGING/harbor"

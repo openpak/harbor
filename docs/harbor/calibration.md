@@ -66,8 +66,13 @@ alphanumerics with a check digit" test.
 ## Keys
 
 - **Device key** (16 bytes, the stand-in for the key a Switch keeps in its SoC): random per
-  install, kept only in the host password store under `harbor-device-key-<8 bytes of
-  SHA-256(device id)>`, never on disk, never logged.
+  install, kept in the host password store under `harbor-device-key-<8 bytes of SHA-256(device
+  id)>`, never plaintext on disk, never logged. On Linux/BSD, Harbor mirrors Secret Service
+  (`libsecret`) entries into a host-bound AES-256-GCM local store under `<config>/secrets` (0700
+  dir, 0600 files, keyed with `/etc/machine-id`, UID, a local 0600 vault key, and the entry name as
+  AAD) so sessions without an active Secret Service daemon — such as SteamOS Game Mode under
+  `gamescope` — share the same device key and OpenPak credentials with Desktop Mode without
+  allowing a copied NAND or another host to open them.
 - Private keys in the binary are wrapped with AES-128-GCM under
   `HMAC-SHA256(device key, "harbor-cal0-key-wrap")[0..16]`, 12-byte nonce in a 16-byte field, the
   block offset as AAD. A console's PRODINFO is likewise useless without its SoC.
@@ -87,11 +92,12 @@ alphanumerics with a check digit" test.
   password store was installed replaced a console's key pairs). `Calibration::Keys()`:
   - `StoreUnavailable`: the frontend has not decided the password store yet
     (`OpenPak::SecretStoreDecided()`), no persistent platform password store is available on this
-    session (for example SteamOS Game Mode without `org.freedesktop.secrets`, where
-    `OpenPak::LoadHostSecret` reports misses outside process memory as unreadable), or the store
-    could not be read. Nothing is made or replaced; the binary's identity is used, and the key is
-    looked up again once the store is decided (or after 30 s for a read error). A NAND with no
-    binary waits too.
+    session (so a new NAND waits instead of creating an orphaned `prodinfo.bin` with an in-memory
+    key), an existing console's device key has not yet been mirrored out of an unavailable Secret
+    Service (for example upgrading directly into SteamOS Game Mode before running Desktop Mode
+    once), or the store could not be read. Nothing is made or replaced; the binary's identity is
+    used, and the key is looked up again once a store becomes available (or after 30 s for a read
+    error). A NAND with no binary waits too.
   - `NotOnThisHost`: the store answered, and the key is absent or not this console's. The console
     runs but does not sign in to OpenPak (no self-signed stand-in either); the frontend says so at
     console start and points to Restore console or Make this a new console.

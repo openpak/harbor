@@ -27,6 +27,7 @@
 #include "core/hle/service/set/setting_formats/system_settings.h"
 #include "core/openpak/secret_store.h"
 #include "frontend_common/firmware_manager.h"
+#include "frontend_common/secret_store.h"
 #include "harbor_setup/chime.h"
 #include "harbor_setup/device_check.h"
 #include "harbor_setup/driver_catalog.h"
@@ -721,9 +722,146 @@ static void TestSecretStoreUnavailable(const std::filesystem::path& dir,
     Check(Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready,
           "calibration: keys become Ready again when the secret store returns");
 
+    // A brand-new NAND with no persistent store must wait instead of creating an orphaned
+    // prodinfo.bin whose device key only lives in process memory.
+    const auto fresh_nand = dir / "calibration-fresh-no-store";
+    std::filesystem::create_directories(fresh_nand);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, fresh_nand);
+    OpenPak::SetSecretStore(nullptr);
+    OpenPak::SetSecretStoreDecided();
+    Harbor::Calibration::Reload();
+    Check(Harbor::Calibration::Get().DeviceId() == 0 &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::StoreUnavailable &&
+              !std::filesystem::exists(fresh_nand / "calibration" / "prodinfo.bin"),
+          "calibration: fresh NAND waits when no persistent secret store is installed");
+
+    // Installing a persistent store immediately lets Get() create the calibration without Reload().
+    OpenPak::SetSecretStore(memory_store);
+    Check(Harbor::Calibration::Get().DeviceId() != 0 &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready &&
+              std::filesystem::exists(fresh_nand / "calibration" / "prodinfo.bin"),
+          "calibration: fresh NAND creates calibration once a persistent secret store appears");
+
     Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, saved_nand);
     Harbor::Calibration::Reload();
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+static void TestLinuxLocalAndHybridSecretStore(const std::filesystem::path& dir,
+                                               const std::shared_ptr<OpenPak::SecretStore>& saved_store) {
+    const auto saved_nand = Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir);
+    const auto secrets_dir = dir / "linux-local-secrets";
+    const std::string machine_a = "11111111222222223333333344444444";
+    const std::string machine_b = "ffffffffeeeeeeee0000000099999999";
+
+    auto local_a = FrontendCommon::CreateLocalSealedSecretStoreForTest(secrets_dir, machine_a, false);
+    const std::string secret_payload = R"({"token":"harbor-secret-value-42","ok":true})";
+    Check(local_a->Store("test-account-key", secret_payload),
+          "linux secret store: Store seals entry to disk");
+    Check(local_a->Load("test-account-key") == std::optional<std::string>{secret_payload},
+          "linux secret store: Load decrypts entry back on the same host");
+
+    // Verify ciphertext on disk does not contain plaintext and starts with HSS1.
+    std::filesystem::path seal_file;
+    for (const auto& entry : std::filesystem::directory_iterator(secrets_dir)) {
+        if (entry.path().extension() == ".seal") {
+            seal_file = entry.path();
+            break;
+        }
+    }
+    Check(!seal_file.empty(), "linux secret store: creates .seal file");
+    if (!seal_file.empty()) {
+        std::ifstream in(seal_file, std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Check(raw.starts_with("HSS1") && raw.find("harbor-secret-value-42") == std::string::npos,
+              "linux secret store: sealed file has HSS1 header and no plaintext");
+    }
+
+    // Different host machine-id cannot decrypt the sealed secret.
+    auto local_other_host =
+        FrontendCommon::CreateLocalSealedSecretStoreForTest(secrets_dir, machine_b, false);
+    bool unreadable = false;
+    Check(!local_other_host->Load("test-account-key", &unreadable) && unreadable,
+          "linux secret store: different machine-id fails authentication and sets unreadable");
+
+    // Flipping a byte in the sealed file fails GCM authentication.
+    if (!seal_file.empty()) {
+        std::fstream io(seal_file, std::ios::binary | std::ios::in | std::ios::out);
+        io.seekg(-1, std::ios::end);
+        char last = 0;
+        io.read(&last, 1);
+        io.seekp(-1, std::ios::end);
+        last = static_cast<char>(last ^ 0x5A);
+        io.write(&last, 1);
+        io.close();
+
+        unreadable = false;
+        Check(!local_a->Load("test-account-key", &unreadable) && unreadable,
+              "linux secret store: tampered ciphertext fails authentication and sets unreadable");
+    }
+    local_a->Erase("test-account-key");
+    Check(!local_a->Load("test-account-key").has_value(), "linux secret store: Erase removes entry");
+
+    // Desktop Mode (primary + local hybrid) <-> SteamOS Game Mode (local fallback only).
+    const auto deck_nand = dir / "steamos-hybrid-nand";
+    const auto deck_secrets = dir / "steamos-hybrid-secrets";
+    std::filesystem::create_directories(deck_nand);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, deck_nand);
+
+    auto desktop_keyring = std::make_shared<MemorySecretStore>();
+    auto desktop_local =
+        FrontendCommon::CreateLocalSealedSecretStoreForTest(deck_secrets, machine_a, false);
+    auto desktop_hybrid =
+        FrontendCommon::CreateHybridSecretStoreForTest(desktop_keyring, desktop_local);
+
+    OpenPak::SetSecretStore(desktop_hybrid);
+    OpenPak::SetSecretStoreDecided();
+    Harbor::Calibration::Reload();
+    const u64 deck_device_id = Harbor::Calibration::Get().DeviceId();
+    Check(deck_device_id != 0 &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready,
+          "steamos hybrid: Desktop Mode creates console calibration and mirrors device key");
+    Check(OpenPak::StoreHostSecret("openpak-session-token", "desktop-token-1"),
+          "steamos hybrid: Desktop Mode stores OpenPak credential");
+
+    // Switch to SteamOS Game Mode: Secret Service unavailable, local sealed store active.
+    auto gamemode_local =
+        FrontendCommon::CreateLocalSealedSecretStoreForTest(deck_secrets, machine_a, true);
+    OpenPak::SetSecretStore(gamemode_local);
+    Harbor::Calibration::Reload();
+    Check(Harbor::Calibration::Get().DeviceId() == deck_device_id &&
+              Harbor::Calibration::Get().Keys() == Harbor::Calibration::KeyState::Ready,
+          "steamos hybrid: Game Mode opens Desktop Mode console with KeyState::Ready");
+    Check(OpenPak::LoadHostSecret("openpak-session-token") ==
+              std::optional<std::string>{"desktop-token-1"},
+          "steamos hybrid: Game Mode reads OpenPak credential mirrored from Desktop Mode");
+    Check(OpenPak::StoreHostSecret("openpak-gamemode-token", "gamemode-token-2"),
+          "steamos hybrid: Game Mode stores new credential into local sealed store");
+
+    // A brand-new non-device-key lookup in Game Mode is a clean miss (not unreadable), whereas an
+    // unmirrored pre-upgrade device key miss stays unreadable so it never triggers NotOnThisHost.
+    unreadable = false;
+    Check(!gamemode_local->Load("console-1234-device-prod-uid", &unreadable) && !unreadable,
+          "steamos hybrid: missing non-device-key in Game Mode is a clean miss");
+    unreadable = false;
+    Check(!gamemode_local->Load("harbor-device-key-0000000000000000", &unreadable) && unreadable,
+          "steamos hybrid: missing unmirrored device key in Game Mode reports unreadable");
+
+    // Return to Desktop Mode: hybrid store reads Game Mode credential and backfills keyring.
+    OpenPak::SetSecretStore(desktop_hybrid);
+    Check(OpenPak::LoadHostSecret("openpak-gamemode-token") ==
+              std::optional<std::string>{"gamemode-token-2"},
+          "steamos hybrid: Desktop Mode reads credential written in Game Mode");
+    Check(desktop_keyring->Load("openpak-gamemode-token", nullptr) ==
+              std::optional<std::string>{"gamemode-token-2"},
+          "steamos hybrid: Desktop Mode backfills Game Mode credential into system keyring");
+
+    // Restore original selftest state.
+    OpenPak::SetSecretStore(saved_store);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::NANDDir, saved_nand);
+    Harbor::Calibration::Reload();
+}
+#endif
 
 #ifndef _WIN32
 static void TestXdgDataDirectoryFallback() {
@@ -775,6 +913,9 @@ int main() {
     TestInputStore(dir);
     TestKeyboardSwitchThreadSafety();
     TestSecretStoreUnavailable(dir, memory_store);
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__ANDROID__)
+    TestLinuxLocalAndHybridSecretStore(dir, memory_store);
+#endif
 #ifndef _WIN32
     TestXdgDataDirectoryFallback();
 #endif

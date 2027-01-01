@@ -141,6 +141,13 @@ Loaded Load(const std::filesystem::path& path) {
     }
     std::error_code exists_error;
     if (!std::filesystem::exists(path, exists_error) && !exists_error) {
+        if (!OpenPak::HasSecretStore()) {
+            LOG_WARNING(Service_SET, "calibration: no persistent password store on this host; "
+                                     "waiting before creating a new console calibration");
+            Loaded out;
+            out.key_state = Calibration::KeyState::StoreUnavailable;
+            return out;
+        }
         return Make(path);
     }
     auto binary = ReadFile(path);
@@ -214,6 +221,7 @@ namespace {
 struct Current {
     std::mutex mutex;
     std::filesystem::path loaded_from;
+    bool had_decided = false;
     bool had_store = false;
     std::chrono::steady_clock::time_point loaded_at{};
     std::unique_ptr<Calibration> current;
@@ -238,10 +246,12 @@ const Calibration& Calibration::Get() {
     const auto now = std::chrono::steady_clock::now();
     const bool retry =
         state.current && state.current->key_state == Calibration::KeyState::StoreUnavailable &&
-        ((!state.had_store && OpenPak::SecretStoreDecided()) ||
+        ((!state.had_decided && OpenPak::SecretStoreDecided()) ||
+         (!state.had_store && OpenPak::HasSecretStore()) ||
          now - state.loaded_at > std::chrono::seconds{30});
     if (!state.current || path != state.loaded_from || retry) {
-        state.had_store = OpenPak::SecretStoreDecided();
+        state.had_decided = OpenPak::SecretStoreDecided();
+        state.had_store = OpenPak::HasSecretStore();
         state.loaded_at = now;
         Loaded loaded = Load(path);
         auto next = std::make_unique<Calibration>();

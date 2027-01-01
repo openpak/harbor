@@ -38,8 +38,10 @@ elseif (WIN32)
     target_sources(frontend_common PRIVATE secret_store_windows.cpp)
     target_link_libraries(frontend_common PRIVATE advapi32 crypt32)
 else()
-    # Linux and the BSDs: the Secret Service through libsecret, when it is installed.
+    # Linux and the BSDs: Secret Service (libsecret) mirrored with a host-bound AES-256-GCM local
+    # store (OpenSSL::Crypto) so Desktop Mode and SteamOS Game Mode share keys and credentials.
     target_sources(frontend_common PRIVATE secret_store_libsecret.cpp)
+    target_link_libraries(frontend_common PRIVATE OpenSSL::Crypto)
     find_package(PkgConfig QUIET)
     if (PkgConfig_FOUND)
         pkg_check_modules(LIBSECRET QUIET IMPORTED_TARGET libsecret-1)
@@ -48,7 +50,7 @@ else()
         target_link_libraries(frontend_common PRIVATE PkgConfig::LIBSECRET)
         target_compile_definitions(frontend_common PRIVATE HARBOR_HAS_LIBSECRET)
     else()
-        message(STATUS "libsecret not found: OpenPak keeps its credentials in memory on this build")
+        message(STATUS "libsecret not found: using host-bound encrypted local secret store on this build")
     endif()
 endif()
 
