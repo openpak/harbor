@@ -642,33 +642,53 @@ Result KPageTableBase::CheckMemoryState(const KMemoryInfo& info, KMemoryState st
     R_SUCCEED();
 }
 
-bool KPageTableBase::BeginTraversal(const Common::PageTable &impl, TraversalEntry *out_entry, TraversalContext *out_context,
-    Common::ProcessAddress address) const {
+bool KPageTableBase::BeginTraversalHostAddr(const Common::PageTable& impl, uintptr_t* out_host_addr,
+                                            TraversalContext* out_context,
+                                            Common::ProcessAddress address) {
+    out_context->next_offset = GetInteger(address);
+    out_context->next_page = GetInteger(address) >> PageBits;
+
+    return ContinueTraversalHostAddr(impl, out_host_addr, out_context);
+}
+
+bool KPageTableBase::ContinueTraversalHostAddr(const Common::PageTable& impl,
+                                               uintptr_t* out_host_addr,
+                                               TraversalContext* context) {
+    *out_host_addr = 0;
+    const auto page = context->next_page;
+    const auto offset = context->next_offset;
+    // Advance to the page-aligned start of the next page; only the first entry in a traversal
+    // may carry a sub-page offset from the starting address.
+    context->next_page = page + 1;
+    context->next_offset = context->next_page << PageBits;
+    if (page < impl.entries.size()) {
+        if (const auto paddr = impl.entries[page].Pointer(true); paddr != 0) {
+            *out_host_addr = paddr + offset;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool KPageTableBase::BeginTraversal(const Common::PageTable& impl, TraversalEntry* out_entry,
+                                    TraversalContext* out_context,
+                                    Common::ProcessAddress address) const {
     out_context->next_offset = GetInteger(address);
     out_context->next_page = GetInteger(address) >> PageBits;
 
     return ContinueTraversal(impl, out_entry, out_context);
 }
 
-bool KPageTableBase::ContinueTraversal(const Common::PageTable &impl, TraversalEntry *out_entry,
-    TraversalContext *context) const {
+bool KPageTableBase::ContinueTraversal(const Common::PageTable& impl, TraversalEntry* out_entry,
+                                       TraversalContext* context) const {
     // Setup invalid defaults.
     out_entry->phys_addr = 0;
     out_entry->block_size = PageSize;
-    // Validate that we can read the actual entry.
-    if (auto const page = context->next_page; page < impl.entries.size()) {
-        // Validate that the entry is mapped.
-        if (auto const paddr = impl.entries[page].Pointer(true); paddr != 0) {
-            // Populate the results and return true
-            out_entry->phys_addr = GetInteger(m_system.DeviceMemory().GetPhysicalAddr(paddr + context->next_offset));
-            context->next_page += 1;
-            context->next_offset += PageSize;
-            return true;
-        }
+    uintptr_t host_addr = 0;
+    if (ContinueTraversalHostAddr(impl, std::addressof(host_addr), context)) {
+        out_entry->phys_addr = GetInteger(m_system.DeviceMemory().GetPhysicalAddr(host_addr));
+        return true;
     }
-    context->next_page += 1;
-    context->next_offset += PageSize;
-    // Otherwise return false
     return false;
 }
 

@@ -653,6 +653,12 @@ public:
     Result UnmapProcessMemory(KProcessAddress dst_address, size_t size, KPageTableBase& src_pt,
                               KProcessAddress src_address);
 
+    static bool BeginTraversalHostAddr(const Common::PageTable& impl, uintptr_t* out_host_addr,
+                                       TraversalContext* out_context,
+                                       Common::ProcessAddress address);
+    static bool ContinueTraversalHostAddr(const Common::PageTable& impl, uintptr_t* out_host_addr,
+                                          TraversalContext* context);
+
 public:
     KProcessAddress GetAddressSpaceStart() const {
         return m_address_space_start;

@@ -21,6 +21,7 @@ add_executable(tests
     core/hle_ipc_domain.cpp
     core/lan_streamer.cpp
     core/nce_patcher_reach.cpp
+    core/page_table_traversal.cpp
     core/pico_park.cpp
     core/internal_network/network.cpp
     video_core/memory_tracker.cpp
