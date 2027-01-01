@@ -42,6 +42,7 @@ constexpr std::array<u8, 271> CtrKeyIps{
 #include "core/file_sys/openpak_builtin_patches_pvz.inc"
 #include "core/file_sys/openpak_builtin_patches_mcd.inc"
 #include "core/file_sys/openpak_builtin_patches_s3_pbxp.inc"
+#include "core/file_sys/openpak_builtin_patches_grounded.inc"
 
 // The sanctioned game patches, all data-only. The CTR key swap is the same file the console setup
 // (openpak.nro) installs to /atmosphere/exefs_patches/openpak_ctr_key/.
@@ -85,7 +86,20 @@ constexpr std::array<u8, 271> CtrKeyIps{
 // (/atmosphere/exefs_patches/openpak_s3_private_xp/) and can be switched off server-side via
 // NPLN_S3_PRIVATE_XP=false or retired by removing this entry. The check is the 16 original bytes
 // spanning the Private Battle check at header-included offset 0x351ECF8.
-constexpr std::array<Patch, 7> BuiltinPatches{{
+//
+// Grounded (01006F301AE9C000), update v1.13 (1.4.7.4815 Rel), main build
+// B46B22D9AC7E567BED7F1330B017C107: FPlatformUserBridgeSwitch::QueryUserInfo (0x2265474) drops
+// its completion delegate parameter (x3), invokes synchronous FOnlineUserSwitch::QueryUserInfo
+// (0x233ef90), and returns true (`and w0, w19, #0x1` at vaddr 0x226578C / header-included
+// 0x226588C). When Crossplay is off and any Switch friend matches in
+// GetPlayFabIDsFromNintendoServiceAccountIds, FOnlineAsyncTaskPlayFabReadFriendList State 11
+// waits forever for the discarded delegate, blocking FOnlineAsyncTaskManagerPlayFab and preventing
+// CreateSession ("Creating Lobby...") and FindSessions from starting. Changing that single return
+// instruction to `mov w0, wzr` (false) lets State 11 advance to State 12 immediately after the
+// synchronous user-info query finishes. The same file ships to consoles through the OpenPak Switch
+// Patcher (/atmosphere/exefs_patches/openpak_grounded_friends/). The check is the 16 original
+// bytes at header-included offset 0x2265884.
+constexpr std::array<Patch, 8> BuiltinPatches{{
     {"Crash Team Racing Nitro-Fueled v983040 Demonware key", "1C689518406930512C13DDF4217E7676",
      0x40B4E40, 294, "f474dda2e170d9700e329935e35ef7b3e9df9c1c", CtrKeyIps},
     {"Diablo II: Resurrected base game server trust", "4DE22400C997ED2373F0643E9FE9B079DB0E8D72",
@@ -100,6 +114,8 @@ constexpr std::array<Patch, 7> BuiltinPatches{{
      0x633B993, 799, "29708fbcea644a78a948719b946e5abce8220c36", McdKeyIps},
     {"Splatoon 3 v12.0.1 Private Battle XP", "90550D9101B015325E1A1C2D4195ADB462422D52",
      0x351ECF8, 16, "269f033ad7452d3a97264bb581e715f3510bb8c5", S3PrivateXpIps},
+    {"Grounded v1.13 Switch friend user-info deadlock", "B46B22D9AC7E567BED7F1330B017C107",
+     0x2265884, 16, "27809effd14781f5b55171f7888eefc32c7382e9", GroundedFriendsIps},
 }};
 
 std::string_view TrimPadding(std::string_view hex) {
